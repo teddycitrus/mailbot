@@ -170,6 +170,11 @@ def qualifies(record: dict, settings, now_year: int,
     locations = getattr(settings, "yc_locations", ()) or settings.target_locations
     if not _matches_location(record.get("all_locations", ""), locations):
         return False, "location"
+    industries = getattr(settings, "yc_industries", ())
+    if industries:
+        listed = {record.get("industry") or "", *(record.get("industries") or ())}
+        if not {i.lower() for i in listed} & set(industries):
+            return False, "industry"
     team = record.get("team_size") or 0
     if not 0 < team <= settings.max_employees:
         return False, f"team_size {team}"

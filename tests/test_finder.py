@@ -77,6 +77,17 @@ def test_yc_locations_override_the_shared_targets():
     assert not qualifies(record(all_locations="Berlin, Germany"), wide, NOW)[0]
 
 
+def test_yc_industries_match_top_level_or_sub_industry():
+    b2b = SimpleNamespace(**{**SETTINGS.__dict__, "yc_industries": ("b2b",)})
+    tools = SimpleNamespace(**{**SETTINGS.__dict__, "yc_industries": ("developer tools",)})
+    rec = record(industry="B2B", industries=["B2B", "Engineering, Product and Design"])
+    assert qualifies(rec, b2b, NOW)[0]
+    assert qualifies(record(industry="B2B", industries=["B2B", "Developer Tools"]), tools, NOW)[0]
+    ok, why = qualifies(record(industry="Consumer", industries=["Consumer"]), b2b, NOW)
+    assert not ok and why == "industry"
+    assert qualifies(record(industry="Consumer"), SETTINGS, NOW)[0]
+
+
 @pytest.mark.parametrize("url,expected", [
     ("https://www.acme.ai/", "acme.ai"),
     ("http://acme.ai", "acme.ai"),

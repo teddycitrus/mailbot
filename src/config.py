@@ -252,6 +252,9 @@ class Settings:
     # Locations for YC discovery only; empty uses TARGET_LOCATIONS. Matched
     # as substrings, so "usa" takes every US company.
     yc_locations: tuple[str, ...] = ()
+    # YC industries or sub-industries to keep, e.g. "B2B" or "Developer
+    # Tools". Matched exactly, ignoring case; empty keeps every industry.
+    yc_industries: tuple[str, ...] = ()
 
     @property
     def operator_email(self) -> str:
@@ -348,6 +351,7 @@ class Settings:
             guess_retry_after_days=max(0, _int("GUESS_RETRY_AFTER_DAYS", 2)),
             yc_all_tags=_bool("YC_ALL_TAGS", False),
             yc_locations=_split(os.getenv("YC_LOCATIONS", "")),
+            yc_industries=_split(os.getenv("YC_INDUSTRIES", "")),
         )
 
     def catchall_provenance(self, bounce_pct: float) -> tuple[frozenset, str]:
