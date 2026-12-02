@@ -460,7 +460,12 @@ class Pipeline:
                 return patterns.detect(row["email"], _full_name(row), label)
 
             dead = {r["email"] for r in bounced if r["company_id"] == company_id}
-            disproved = {pattern_of(r) for r in guesses if r["email"] in dead} - {""}
+            # alexander@ bouncing is as likely to mean Alexander goes by alex
+            # as that the domain does not use first names, so it disproves
+            # nothing for colleagues.
+            disproved = {pattern_of(r) for r in guesses if r["email"] in dead
+                         and not (pattern_of(r) == "first"
+                                  and patterns.short_form(r["first_name"]))} - {""}
             people: dict[tuple, list] = {}
             for row in guesses:
                 key = ((row["first_name"] or "").lower(), (row["last_name"] or "").lower())
@@ -488,8 +493,9 @@ class Pipeline:
                         rows.append((person["email"], "pulled",
                                      f"{pattern_of(person)} disproved at {domain}"))
                 taken = {r["email"] for r in tried}
+                short = patterns.short_form(person["first_name"])
                 retry = next((
-                    c for c in patterns.ordered_candidates(
+                    c for c in ([f"{short}@{domain}"] if short else []) + patterns.ordered_candidates(
                         self.db, person["first_name"], person["last_name"], domain)
                     if c not in taken
                     and patterns.detect(c, _full_name(person), label) not in disproved

@@ -138,3 +138,29 @@ def test_a_bounced_main_lane_verified_guess_is_never_retried(setup):
     assert bot.retry_guesses() == 0
     assert db.find_contact_by_email("naxin.wang@acme.test") is None
     assert db.company_closed(cid, PROV_GUESS_RETRY) == "a colleague's hard bounce"
+
+
+def test_a_bounced_full_name_retries_the_short_form_first(setup):
+    """Alexander at alexander@ bouncing says more about Alexander than about
+    the domain: a quarter of founders with a common short form go by it."""
+    db, cid, bot = setup
+    guess(db, cid, "alexander@acme.test", "Alexander", "Ivanov")
+    hard_bounce(db, "alexander@acme.test")
+    assert bot.retry_guesses() == 1
+    assert db.find_contact_by_email("alex@acme.test") is not None
+
+
+def test_a_short_form_bounce_does_not_disprove_the_domain_convention(setup):
+    db, cid, bot = setup
+    guess(db, cid, "alexander@acme.test", "Alexander", "Ivanov")
+    guess(db, cid, "bo@acme.test", "Bo", "Ruiz", status=QUEUED)
+    hard_bounce(db, "alexander@acme.test")
+    bot.retry_guesses()
+    assert db.find_contact_by_email("bo@acme.test")["status"] == QUEUED
+
+
+def test_short_forms():
+    from src.patterns import short_form
+    assert short_form("Alexander") == "alex"
+    assert short_form("benjamin") == "ben"
+    assert short_form("Ann") == ""

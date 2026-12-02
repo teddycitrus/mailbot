@@ -32,6 +32,33 @@ PATTERN_NAMES: tuple[str, ...] = (
 )
 
 
+# The short form a founder with this given name commonly goes by. On 700 YC
+# pages a quarter of founders whose name has one used it for their address,
+# and a first-name guess for those names bounced 32% of the time against 10%.
+SHORT_FORMS = {
+    "alexander": "alex", "alexandra": "alex", "alejandro": "alex",
+    "benjamin": "ben", "jonathan": "jon", "christopher": "chris",
+    "christian": "chris", "samuel": "sam", "samantha": "sam",
+    "nicholas": "nick", "matthew": "matt", "michael": "mike",
+    "william": "will", "daniel": "dan", "joseph": "joe", "gabriel": "gabe",
+    "zachary": "zach", "nathaniel": "nate", "nathan": "nate",
+    "timothy": "tim", "anthony": "tony", "robert": "rob", "richard": "rich",
+    "andrew": "andy", "jacob": "jake", "joshua": "josh", "thomas": "tom",
+    "david": "dave", "edward": "ed", "frederick": "fred",
+    "maximilian": "max", "theodore": "theo", "stephen": "steve",
+    "steven": "steve", "patrick": "pat", "gregory": "greg",
+    "jeffrey": "jeff", "douglas": "doug", "phillip": "phil", "philip": "phil",
+    "sebastian": "seb", "mohammad": "mo", "mohammed": "mo", "muhammad": "mo",
+    "cameron": "cam", "katherine": "kate", "elizabeth": "liz",
+    "jennifer": "jen", "kenneth": "ken", "abhishek": "abhi",
+    "siddharth": "sid", "leonardo": "leo",
+}
+
+
+def short_form(first: str) -> str:
+    return SHORT_FORMS.get((first or "").strip().lower(), "")
+
+
 def name_parts(name: str, domain_label: str = "") -> list[str]:
     """Split a person's name into tokens.
 
