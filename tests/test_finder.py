@@ -559,3 +559,33 @@ def test_harvest_yc_backfills_each_page_once(tmp_path, capsys):
 
 def test_markdown_italics_around_an_address_are_not_part_of_it():
     assert extract_emails("reach me at _lin@acme.ai_ today", "acme.ai") == {"lin@acme.ai"}
+
+
+@pytest.mark.parametrize("role, company, domain, expected", [
+    ("Co-founder & CEO, OpenAI", "The Academy", "theacademysf.com", True),
+    ("CEO, Y Combinator", "Meet Ari", "cfo.ai", True),
+    ("CTO at Jitsu", "Grepr", "grepr.ai", True),
+    ("Founder @ Insight Venture Partners", "Lotus AI", "lotus.ai", True),
+    ("Co-Founder, Co-CEO", "Emerge Career", "emergecareer.com", False),
+    ("Co-Founder, Chief Legal & Risk Officer", "Lead Bank", "lead.bank", False),
+    ("Co-Founder, Director of BCI Research", "Science", "science.xyz", False),
+    ("Co-Founder, dbt Labs", "Getdbt", "getdbt.com", False),
+    ("Founder & CEO, Acme", "Acme", "acme.ai", False),
+    ("Co-founder · EPFL, Yale", "CellType", "celltype.com", False),
+    ("Founder", "Acme", "acme.ai", False),
+    ("", "Acme", "acme.ai", False),
+])
+def test_a_role_at_another_company_is_not_this_company(role, company, domain, expected):
+    from src.finder import works_elsewhere
+    from src.scraper import Person
+    assert works_elsewhere(Person("Sam", "Lee", role), company, domain) is expected
+
+
+def test_enrich_does_not_guess_for_someone_who_works_elsewhere(tmp_path, monkeypatch):
+    from src.finder import enrich_company
+    db, row = _team_company(tmp_path, monkeypatch, [
+        ("Ada", "Lane", "Founder & CEO"), ("Naval", "Ravikant", "Founder, AngelList")])
+    settings = SimpleNamespace(**{**SETTINGS.__dict__, "max_contacts_per_company": 3})
+    result = enrich_company(row, _FetchAnything(), _AcceptFirst(db), settings)
+    assert {c.first_name for c in result.contacts} == {"Ada"}
+    db.close()
