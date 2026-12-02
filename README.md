@@ -412,7 +412,7 @@ are never committed or bundled.
 | `VC_MAX_SITE_RANK` | `20000` | Portfolio domains ranked inside this on Tranco are skipped as big companies |
 | `TARGET_LOCATIONS` | `San Francisco,New York,Toronto` | Comma separated |
 | `YC_INDUSTRIES` | none | YC industries or sub-industries to keep, e.g. `B2B` or `Developer Tools` |
-| `MAX_EMPLOYEES`, `MAX_COMPANY_AGE_YEARS` | `200`, `5` | Target filter |
+| `MAX_EMPLOYEES`, `MAX_COMPANY_AGE_YEARS` | `200`, `7` | Target filter; VC and HN companies are aged by their domain |
 | `PREFER_RECENTLY_FUNDED` | `true` | Rank by recency of funding blended with ability to hire |
 | `FOLLOWUP_AFTER_DAYS` | `6` | Set `FOLLOWUP_ENABLED=false` to disable entirely |
 | `FOLLOWUP_SHARE_PCT` | `33` | Share of the daily cap kept for follow-ups while any are due |

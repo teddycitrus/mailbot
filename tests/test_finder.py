@@ -350,6 +350,9 @@ class _FetchAnything:
     def get(self, url, respect_robots=True):
         return "<html></html>"
 
+    def get_json(self, url):
+        return None
+
 
 class _AcceptFirst:
     """Every person's first candidate verifies."""
@@ -515,6 +518,9 @@ def test_addresses_in_the_yc_launch_post_are_harvested(tmp_path, monkeypatch):
         def get(self, url, respect_robots=True):
             return '<div data-page="{&quot;t&quot;:&quot;Email me at anais@acme.ai&quot;}">'
 
+        def get_json(self, url):
+            return None
+
     settings = SimpleNamespace(target_roles=("ceo",), max_contacts_per_company=3)
     result = finder.enrich_company(company, _YCPage(), _CatchAll(db), settings)
     by_email = {c.email: c.provenance for c in result.contacts}
@@ -589,3 +595,51 @@ def test_enrich_does_not_guess_for_someone_who_works_elsewhere(tmp_path, monkeyp
     result = enrich_company(row, _FetchAnything(), _AcceptFirst(db), settings)
     assert {c.first_name for c in result.contacts} == {"Ada"}
     db.close()
+
+
+class _AgeFetcher:
+    def __init__(self, registered, captured):
+        self.answers = {"rdap": {"events": [{"eventAction": "registration",
+                                             "eventDate": f"{registered}-03-01T00:00:00Z"}]},
+                        "web.archive": [["timestamp"], [f"{captured}0101000000"]]}
+
+    def get_json(self, url):
+        return next(v for k, v in self.answers.items() if k in url)
+
+
+def _vc_row(**over):
+    row = dict(domain="acme.ai", website="https://acme.ai", batch="", founded_year=None,
+               priority=0)
+    row.update(over)
+    return row
+
+
+AGE7 = SimpleNamespace(max_company_age_years=7)
+
+
+@pytest.mark.parametrize("registered, captured, old", [
+    (2011, 2012, True),    # both say old
+    (1997, 2025, False),   # bought an old domain: first capture is recent
+    (2024, 2003, False),   # re-registered: registration is recent
+    (2021, 2021, False),
+])
+def test_a_company_with_no_founding_year_is_aged_by_its_domain(registered, captured, old):
+    from src.finder import too_old
+    assert bool(too_old(_vc_row(), _AgeFetcher(registered, captured), AGE7)) is old
+
+
+@pytest.mark.parametrize("over", [{"batch": "Winter 2012"}, {"founded_year": 2010},
+                                  {"priority": 1}, {"website": ""}])
+def test_the_domain_age_gate_only_runs_when_nothing_better_is_known(over):
+    from src.finder import too_old
+    assert too_old(_vc_row(**over), _AgeFetcher(2001, 2001), AGE7) == ""
+
+
+def test_an_unknown_domain_age_lets_the_company_through():
+    from src.finder import too_old
+
+    class _Silent:
+        def get_json(self, url):
+            return None
+
+    assert too_old(_vc_row(), _Silent(), AGE7) == ""

@@ -306,7 +306,7 @@ class Settings:
             target_industries=_split(
                 os.getenv("TARGET_INDUSTRIES", "machine learning,artificial intelligence")
             ),
-            max_company_age_years=_int("MAX_COMPANY_AGE_YEARS", 5),
+            max_company_age_years=_int("MAX_COMPANY_AGE_YEARS", 7),
             max_employees=_int("MAX_EMPLOYEES", 200),
             target_roles=_split(
                 os.getenv("TARGET_ROLES", "founder,co-founder,cto,lead engineer,ml engineer")
