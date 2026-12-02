@@ -379,41 +379,46 @@ RDAP_URL = "https://rdap.org/domain/{domain}"
 WAYBACK_URL = "https://web.archive.org/cdx/search/cdx?url={domain}&limit=1&output=json&fl=timestamp"
 
 
-def domain_year(fetcher: Fetcher, domain: str) -> int | None:
-    """When the domain started, for a company that carries no founding year.
-
-    The later of its registration date and its first Wayback capture, and
-    only when both are known. Each alone misreads a domain bought second-hand
-    (probo.com, registered 1997, is a 2025 company); on 80 YC companies of
-    known age, requiring both caught 28 of 30 founded before 2017 and misread
-    4 of 50 founded since 2021.
-    """
+def _registered_year(fetcher: Fetcher, domain: str) -> int:
     rdap = fetcher.get_json(RDAP_URL.format(domain=domain)) or {}
-    registered = next((e.get("eventDate", "")[:4] for e in rdap.get("events", []) or []
-                       if e.get("eventAction") == "registration"), "")
+    year = next((e.get("eventDate", "")[:4] for e in rdap.get("events", []) or []
+                 if e.get("eventAction") == "registration"), "")
+    return int(year) if year.isdigit() else 0
+
+
+def _first_capture_year(fetcher: Fetcher, domain: str) -> int:
     capture = fetcher.get_json(WAYBACK_URL.format(domain=domain)) or []
-    first_seen = capture[1][0][:4] if len(capture) > 1 and capture[1] else ""
-    if not (registered.isdigit() and first_seen.isdigit()):
-        return None
-    return max(int(registered), int(first_seen))
+    year = capture[1][0][:4] if len(capture) > 1 and capture[1] else ""
+    return int(year) if year.isdigit() else 0
 
 
 def too_old(company_row, fetcher: Fetcher, settings) -> str:
     """Why a company with no batch or founding year is past the age limit.
 
     YC and GitHub companies are already gated on age at discovery. VC and HN
-    ones carry neither, so their domain stands in. Priority companies skip
-    it like every other criterion.
+    ones carry neither, so their domain stands in: old only when both its
+    registration and its first Wayback capture are. Each alone misreads a
+    domain bought second-hand (probo.com, registered 1997, is a 2025 company);
+    on 80 YC companies of known age, requiring both caught 28 of 30 founded
+    before 2017 and misread 4 of 50 founded since 2021. Registration is asked
+    first because it answers in a fraction of a second and settles most
+    domains; Wayback can take half a minute. Unknown means young. Priority
+    companies skip the check like every other criterion.
     """
     limit = getattr(settings, "max_company_age_years", 0)
     if (not limit or not _row_get(company_row, "website")
             or _row_get(company_row, "priority", 0) or _row_get(company_row, "batch")
             or _row_get(company_row, "founded_year", 0)):
         return ""
-    year = domain_year(fetcher, company_row["domain"])
-    if year and datetime.now().year - year > limit:
-        return f"domain dates from {year}, older than {limit} years"
-    return ""
+    now = datetime.now().year
+    domain = company_row["domain"]
+    registered = _registered_year(fetcher, domain)
+    if not registered or now - registered <= limit:
+        return ""
+    captured = _first_capture_year(fetcher, domain)
+    if not captured or now - captured <= limit:
+        return ""
+    return f"domain dates from {max(registered, captured)}, older than {limit} years"
 
 
 def enrich_company(company_row, fetcher: Fetcher, verifier: Verifier,
