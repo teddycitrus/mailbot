@@ -27,7 +27,7 @@ from .models import (
 from . import patterns
 from .github_source import find_org_for
 from .patterns import apply_pattern
-from .scraper import Fetcher, Person, parse_yc_founders, scrape_site
+from .scraper import Fetcher, Person, extract_emails, parse_yc_founders, scrape_site
 from .verifier import Verifier, is_never_send, is_role_account
 
 YC_TAG_URL = "https://yc-oss.github.io/api/tags/{tag}.json"
@@ -298,7 +298,10 @@ def enrich_company(company_row, fetcher: Fetcher, verifier: Verifier,
     # reads founder names off its own about and team pages.
     scrape = scrape_site(fetcher, company_row["website"], domain,
                          want_people=not people)
-    published = {e for e in scrape.emails if not is_never_send(e)}
+    # The YC page already fetched above carries the launch post, where
+    # founders write "email me at ...". Those are as published as the site's.
+    published = {e for e in scrape.emails | extract_emails(html or "", domain)
+                 if not is_never_send(e)}
     if not people:
         people = scrape.people
 

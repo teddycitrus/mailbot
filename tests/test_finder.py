@@ -490,3 +490,33 @@ def test_without_volume_guesses_a_catchall_domain_stays_parked(tmp_path, monkeyp
     result = finder.enrich_company(company, _FetchAnything(), _CatchAll(db), settings)
     assert result.contacts == [] and result.note == SKIP_CATCHALL_UNPROVABLE
     db.close()
+
+
+def test_a_json_newline_before_an_address_is_not_part_of_it():
+    """YC launch posts ship as JSON, so a line break arrives as backslash-n.
+
+    Matching the raw source read "\\nabel@acme.ai" as nabel@acme.ai.
+    """
+    blob = r'{"text":"Reach out:\nabel@acme.ai\r\nzoe@acme.ai\tmax@acme.ai"}'
+    assert extract_emails(blob, "acme.ai") == {"abel@acme.ai", "zoe@acme.ai", "max@acme.ai"}
+
+
+def test_addresses_in_the_yc_launch_post_are_harvested(tmp_path, monkeypatch):
+    """Founders write "email me at ..." in their YC launch post.
+
+    The page was already fetched for founder names; the address it printed
+    was thrown away and the founder got a guess instead.
+    """
+    from src import finder
+
+    db, company = _team_company(tmp_path, monkeypatch, [("Anais", "Roy", "CEO")])
+
+    class _YCPage:
+        def get(self, url, respect_robots=True):
+            return '<div data-page="{&quot;t&quot;:&quot;Email me at anais@acme.ai&quot;}">'
+
+    settings = SimpleNamespace(target_roles=("ceo",), max_contacts_per_company=3)
+    result = finder.enrich_company(company, _YCPage(), _CatchAll(db), settings)
+    by_email = {c.email: c.provenance for c in result.contacts}
+    assert by_email.get("anais@acme.ai") == "founder_published"
+    db.close()

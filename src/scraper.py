@@ -29,6 +29,11 @@ EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 # that does not exist, scored like any other published address, and
 # bound for a bounce.
 JSON_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
+# The same goes for a line break: a YC launch post written "Founder at Acme\n
+# abel@acme.ai" arrives as backslash-n and was read as nabel@acme.ai. No
+# address contains a backslash, so any run of them before n, r or t is a
+# separator.
+JSON_WHITESPACE = re.compile(r"\\+[nrt]")
 IMAGE_SUFFIX = (".png", ".jpg", ".jpeg", ".svg", ".webp", ".gif", ".ico")
 
 # Pages most likely to carry a human address, cheapest guesses first.
@@ -286,7 +291,7 @@ def decode_escapes(text: str) -> str:
     result looks like a perfectly ordinary address right up to the bounce.
     """
     text = JSON_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
-    return html_unescape(text)
+    return JSON_WHITESPACE.sub(" ", html_unescape(text))
 
 
 def extract_emails(html: str, domain: str) -> set[str]:
