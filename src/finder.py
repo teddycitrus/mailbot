@@ -358,15 +358,16 @@ def published_contacts(published, targeted, commit_names, verifier, settings,
 
 
 def harvest_yc_page(company_row, fetcher: Fetcher, verifier: Verifier, settings,
-                    known: set[str]) -> list[Contact]:
+                    known: set[str]) -> list[Contact] | None:
     """Published addresses on a YC page, for companies enriched before it was read.
 
     Same rules as enrich: role accounts are skipped, an address that names a
-    founder is founder_published, anything else is site_unattributed.
+    founder is founder_published, anything else is site_unattributed. None
+    when the page could not be fetched, so it is tried again.
     """
     html = fetcher.get(company_row["yc_url"], respect_robots=False) if company_row["yc_url"] else ""
     if not html:
-        return []
+        return None
     fresh = {e for e in extract_emails(html, company_row["domain"])
              if not is_never_send(e) and e not in known}
     if not fresh:

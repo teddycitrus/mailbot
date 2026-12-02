@@ -643,3 +643,35 @@ def test_an_unknown_domain_age_lets_the_company_through():
             return None
 
     assert too_old(_vc_row(), _Silent(), AGE7) == ""
+
+
+def test_harvest_yc_retries_a_page_it_could_not_verify(tmp_path):
+    from src.database import Database
+    from src.models import Company, UNVERIFIED, VERIFIED
+    from src.pipeline import Pipeline
+    from src.verifier import Verdict
+
+    db = Database(tmp_path / "u.db")
+    cid = db.upsert_company(Company(name="Oasive", domain="oasive.ai",
+                                    website="https://oasive.ai", yc_url="https://yc/oasive"))
+    status = [UNVERIFIED]
+
+    class _Page:
+        def get(self, url, respect_robots=True):
+            return "Email me at anais@oasive.ai"
+
+    class _Probe:
+        def __init__(self):
+            self.db = db
+
+        def verify(self, email, source=None):
+            return Verdict(status[0], "probe", 90 if status[0] == VERIFIED else 40)
+
+    p = object.__new__(Pipeline)
+    p.db, p.fetcher, p.verifier = db, _Page(), _Probe()
+    p.settings = SimpleNamespace(target_roles=("ceo",), volume_guesses=False)
+    assert p.harvest_yc(10) == 0
+    status[0] = VERIFIED
+    assert p.harvest_yc(10) == 1
+    assert "anais@oasive.ai" in db.emails_at(cid)
+    db.close()

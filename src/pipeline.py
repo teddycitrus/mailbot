@@ -35,7 +35,7 @@ from .llm import Personalizer
 from .models import (
     CATCHALL, Company, Contact, ENRICHED, GUESS_ATTEMPTS, MAIN_LANE, NO_CONTACTS,
     PENDING, PROV_GUESS_RETRY, PROV_HN_POST, QUEUED, SKIP_CATCHALL_UNPROVABLE,
-    SKIP_NOT_VERIFIED, SRC_SCRAPED, SUPPRESSED, TRUSTED_PROVENANCE, VOLUME_LANE,
+    SKIP_NOT_VERIFIED, SRC_SCRAPED, SUPPRESSED, TRUSTED_PROVENANCE, UNVERIFIED, VOLUME_LANE,
     deliverable, lane_deliverable, volume_tier,
 )
 from . import patterns
@@ -388,6 +388,10 @@ class Pipeline:
         for company in rows:
             found = harvest_yc_page(company, self.fetcher, self.verifier, self.settings,
                                     self.db.emails_at(company["id"]))
+            # An unfetched page, or an address no mail server was asked
+            # about, is not a page read: it stays in line for the next run.
+            if found is None or any(c.verify_status == UNVERIFIED for c in found):
+                continue
             kept = 0
             for contact in found:
                 reserved = contact.lane
