@@ -27,7 +27,7 @@ from .emailer import (
 )
 from .lanes import guess_hold, is_guess, spread
 from .mirror import GmailDrafts
-from .finder import discover as discover_companies, enrich_company
+from .finder import discover as discover_companies, enrich_company, harvest_yc_page
 from .gh_discovery import discover as discover_orgs
 from .github_source import GitHubClient
 from .hn_source import fetch_posts, fetch_recent_posts
@@ -374,6 +374,35 @@ class Pipeline:
                              verdict.confidence, post.location))
         print(f"hn: {added} contacts added from {len(posts)} qualifying posts")
         _print_table(rows, ("company", "email", "verify", "conf", "location"))
+        return added
+
+    def harvest_yc(self, limit: int) -> int:
+        """Read published addresses off YC pages of companies already enriched.
+
+        Enrich now does this for every new company. This backfills the ones
+        enriched before it did, a batch per run, each page read once. Stored
+        contacts pass the same send gate as enrich's.
+        """
+        added = 0
+        rows = self.db.yc_pages_unharvested(max(0, limit))
+        for company in rows:
+            found = harvest_yc_page(company, self.fetcher, self.verifier, self.settings,
+                                    self.db.emails_at(company["id"]))
+            kept = 0
+            for contact in found:
+                reserved = contact.lane
+                if not lane_deliverable(contact.verify_status, contact.provenance,
+                                        reserved, reserved or MAIN_LANE):
+                    continue
+                if not self.db.can_send_to(contact.email, reserved)[0]:
+                    continue
+                if self.db.upsert_contact(contact) is not None:
+                    kept += 1
+            if kept and company["status"] == NO_CONTACTS:
+                self.db.set_company_status(company["id"], ENRICHED, "")
+            self.db.log("yc_harvest", company["domain"], str(kept))
+            added += kept
+        print(f"harvest-yc: {added} contacts added from {len(rows)} YC pages")
         return added
 
     def reopen_catchall(self, limit: int) -> int:

@@ -72,6 +72,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="re-enrich companies parked as catch-all, for the volume lane's guesses")
     p.add_argument("--limit", type=int, default=20)
     p = sub.add_parser(
+        "harvest-yc",
+        help="add addresses published on YC pages of companies already enriched")
+    p.add_argument("--limit", type=int, default=50)
+    p = sub.add_parser(
         "retry-guesses",
         help="after a guess hard-bounces, make that person's next permutation")
     p.add_argument("--after-days", type=int, default=None,
@@ -244,6 +248,8 @@ def main(argv: list[str] | None = None) -> int:
             pipeline.enrich(args.limit)
         elif args.command == "reopen-catchall":
             pipeline.reopen_catchall(args.limit)
+        elif args.command == "harvest-yc":
+            pipeline.harvest_yc(args.limit)
         elif args.command == "retry-guesses":
             pipeline.retry_guesses(args.after_days)
         elif args.command == "import-apollo":

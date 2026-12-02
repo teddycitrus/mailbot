@@ -520,3 +520,42 @@ def test_addresses_in_the_yc_launch_post_are_harvested(tmp_path, monkeypatch):
     by_email = {c.email: c.provenance for c in result.contacts}
     assert by_email.get("anais@acme.ai") == "founder_published"
     db.close()
+
+
+def test_harvest_yc_backfills_each_page_once(tmp_path, capsys):
+    from src.database import Database
+    from src.models import Company, Contact, VERIFIED
+    from src.pipeline import Pipeline
+    from src.verifier import Verdict
+
+    db = Database(tmp_path / "h.db")
+    cid = db.upsert_company(Company(name="Oasive", domain="oasive.ai",
+                                    website="https://oasive.ai", yc_url="https://yc/oasive"))
+    db.set_company_status(cid, "no_contacts", "catch-all")
+    db.upsert_contact(Contact(email="hello@oasive.ai", company_id=cid))
+    pages = []
+
+    class _Page:
+        def get(self, url, respect_robots=True):
+            pages.append(url)
+            return "Email me at anais@oasive.ai or hello@oasive.ai"
+
+    class _Verified:
+        def __init__(self):
+            self.db = db
+
+        def verify(self, email, source=None):
+            return Verdict(VERIFIED, "250 ok", 90)
+
+    p = object.__new__(Pipeline)
+    p.db, p.fetcher, p.verifier = db, _Page(), _Verified()
+    p.settings = SimpleNamespace(target_roles=("ceo",), volume_guesses=False)
+    assert p.harvest_yc(10) == 1
+    assert db.emails_at(cid) == {"hello@oasive.ai", "anais@oasive.ai"}
+    assert db.get_company(cid)["status"] == "enriched"
+    assert p.harvest_yc(10) == 0 and len(pages) == 1
+    db.close()
+
+
+def test_markdown_italics_around_an_address_are_not_part_of_it():
+    assert extract_emails("reach me at _lin@acme.ai_ today", "acme.ai") == {"lin@acme.ai"}

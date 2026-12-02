@@ -77,6 +77,9 @@ case "$job" in
         # guesses. Does nothing unless VOLUME_GUESSES is on.
         run reopen-catchall --limit 400
         run enrich --limit 400
+        # Addresses founders printed in their YC launch post, for companies
+        # enriched before enrich read them. Each page is read once.
+        run harvest-yc --limit 200
         # Next permutation for anyone whose guess hard-bounced, so it is
         # drafted below. Also a no-op unless VOLUME_GUESSES is on.
         run retry-guesses

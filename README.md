@@ -377,6 +377,7 @@ python -m src.main reverify       # re-probe contacts whose verdict was a failed
 python -m src.main import-apollo export.csv   # load an Apollo export (--dry-run first)
 python -m src.main reopen-catchall             # re-enrich parked catch-all companies
 python -m src.main retry-guesses               # next permutation after a guess bounced
+python -m src.main harvest-yc                  # add addresses published on YC pages
 python -m src.main --lane volume send          # act as the second account
 ```
 

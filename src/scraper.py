@@ -302,8 +302,9 @@ def extract_emails(html: str, domain: str) -> set[str]:
         raw = anchor.get("href", "")[7:].split("?")[0].strip().rstrip(").,;")
         if raw:
             found.add(raw.lower())
+    # Launch posts are markdown, where _sam@acme.ai_ is italics, not a mailbox.
     for match in EMAIL_RE.findall(decode_escapes(html)):
-        found.add(match.lower().rstrip(").,;"))
+        found.add(match.lower().rstrip(").,;").lstrip("_"))
     domain = domain.lower()
     return {
         e for e in found

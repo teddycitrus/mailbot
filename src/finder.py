@@ -275,6 +275,62 @@ def _row_get(row, key: str, default: str = "") -> str:
         return default
 
 
+def published_contacts(published, targeted, commit_names, verifier, settings,
+                       company_id) -> list[Contact]:
+    """Turn addresses a company or its people printed into contacts."""
+    out: list[Contact] = []
+    for email in sorted(published):
+        if is_role_account(email):
+            continue
+        verdict = verifier.verify(email, source=SRC_SCRAPED)
+        if verdict.confidence <= 0:
+            continue
+        first, last = _match_person(email, targeted)
+        matched_founder = bool(first)
+        if not first:
+            first, last = _name_from_commit(email, commit_names.get(email, ""))
+        provenance = (PROV_GIT_COMMIT if email in commit_names
+                      else PROV_FOUNDER_PUBLISHED if matched_founder else PROV_SITE)
+        if first:
+            # Every address tied to a real name teaches us this domain's
+            # convention, which is what makes later guesses cheap and safe.
+            patterns.learn(verifier.db, email, first, last, "published")
+        # An address we can tie to a named founder beats an anonymous one, so it
+        # wins the sort below rather than losing to alphabetical order.
+        confidence = verdict.confidence + (5 if first else 0)
+        # A published address on a catch-all domain that names nobody is too
+        # weak for the main account, but it was printed on the site, so the
+        # volume lane takes it instead of it being dropped.
+        lane = (VOLUME_LANE if provenance == PROV_SITE and verdict.status == CATCHALL
+                and getattr(settings, "volume_guesses", False) else "")
+        out.append(Contact(
+            email=email, company_id=company_id, first_name=first, last_name=last,
+            role=_role_for(first, targeted), source=SRC_SCRAPED,
+            verify_status=verdict.status, verify_detail=verdict.detail,
+            confidence=min(confidence, 99), status=PENDING,
+            bio=_bio_for(first, targeted), provenance=provenance, lane=lane,
+        ))
+    return out
+
+
+def harvest_yc_page(company_row, fetcher: Fetcher, verifier: Verifier, settings,
+                    known: set[str]) -> list[Contact]:
+    """Published addresses on a YC page, for companies enriched before it was read.
+
+    Same rules as enrich: role accounts are skipped, an address that names a
+    founder is founder_published, anything else is site_unattributed.
+    """
+    html = fetcher.get(company_row["yc_url"], respect_robots=False) if company_row["yc_url"] else ""
+    if not html:
+        return []
+    fresh = {e for e in extract_emails(html, company_row["domain"])
+             if not is_never_send(e) and e not in known}
+    if not fresh:
+        return []
+    return published_contacts(fresh, parse_yc_founders(html), {}, verifier, settings,
+                              company_row["id"])
+
+
 def enrich_company(company_row, fetcher: Fetcher, verifier: Verifier,
                    settings, github=None) -> EnrichResult:
     """Find up to MAX_CONTACTS_PER_COMPANY reachable people at one company."""
@@ -328,37 +384,8 @@ def enrich_company(company_row, fetcher: Fetcher, verifier: Verifier,
             published |= set(commit_names)
 
     # 3. A published personal address is the single best outcome.
-    for email in sorted(published):
-        if is_role_account(email):
-            continue
-        verdict = verifier.verify(email, source=SRC_SCRAPED)
-        if verdict.confidence <= 0:
-            continue
-        first, last = _match_person(email, targeted)
-        matched_founder = bool(first)
-        if not first:
-            first, last = _name_from_commit(email, commit_names.get(email, ""))
-        provenance = (PROV_GIT_COMMIT if email in commit_names
-                      else PROV_FOUNDER_PUBLISHED if matched_founder else PROV_SITE)
-        if first:
-            # Every address tied to a real name teaches us this domain's
-            # convention, which is what makes later guesses cheap and safe.
-            patterns.learn(verifier.db, email, first, last, "published")
-        # An address we can tie to a named founder beats an anonymous one, so it
-        # wins the sort below rather than losing to alphabetical order.
-        confidence = verdict.confidence + (5 if first else 0)
-        # A published address on a catch-all domain that names nobody is too
-        # weak for the main account, but it was printed on the site, so the
-        # volume lane takes it instead of it being dropped.
-        lane = (VOLUME_LANE if provenance == PROV_SITE and verdict.status == CATCHALL
-                and getattr(settings, "volume_guesses", False) else "")
-        contacts.append(Contact(
-            email=email, company_id=company_id, first_name=first, last_name=last,
-            role=_role_for(first, targeted), source=SRC_SCRAPED,
-            verify_status=verdict.status, verify_detail=verdict.detail,
-            confidence=min(confidence, 99), status=PENDING,
-            bio=_bio_for(first, targeted), provenance=provenance, lane=lane,
-        ))
+    contacts.extend(published_contacts(published, targeted, commit_names, verifier,
+                                       settings, company_id))
 
     # 4. Then guess for the rest of the team, but only where a guess is provable.
     # first_verified folds the catch-all test into the same SMTP session, so we

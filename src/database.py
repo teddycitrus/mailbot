@@ -1175,6 +1175,18 @@ class Database:
         )
         self.conn.commit()
 
+    def yc_pages_unharvested(self, limit: int) -> list[sqlite3.Row]:
+        """YC companies whose page has not yet been read for addresses, newest first."""
+        return self.conn.execute(
+            """SELECT * FROM companies co WHERE co.yc_url != ''
+                 AND NOT EXISTS (SELECT 1 FROM events e
+                                 WHERE e.kind = 'yc_harvest' AND e.ref = co.domain)
+               ORDER BY co.id DESC LIMIT ?""", (limit,)).fetchall()
+
+    def emails_at(self, company_id: int) -> set[str]:
+        return {r[0] for r in self.conn.execute(
+            "SELECT email FROM contacts WHERE company_id = ?", (company_id,))}
+
     # ---------- misc ----------
 
     def log(self, kind: str, ref: str = "", detail: str = "") -> None:
