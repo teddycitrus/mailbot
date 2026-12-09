@@ -428,6 +428,7 @@ def scan_inbox(settings, db, days: int = 30, limit: int = 500,
         for row in db.conn.execute("SELECT detail FROM events WHERE kind = 'reply_forward'")
     }
     forward = bool(forward_target(settings))
+    rescue_from = set(getattr(settings, "rescue_from", ()) or ())
     to_forward: list = []
     reply_template = load_reply_template(settings.reply_template_path)
     mailbox: Optional[str] = None
@@ -478,6 +479,12 @@ def scan_inbox(settings, db, days: int = 30, limit: int = 500,
                     result.bounced.append((addr, hard))
                 if ours:
                     trash.append(uid)
+                continue
+
+            if (spam and sender in rescue_from
+                    and sender != settings.from_email.lower()):
+                rescue.append(uid)
+                result.rescued.append(sender)
                 continue
 
             if sender in contacted:

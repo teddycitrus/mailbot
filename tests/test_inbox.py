@@ -644,3 +644,18 @@ def test_a_noreply_mailbox_answering_in_our_thread_is_not_forwarded(
                             body="This mailbox is not monitored.").as_string()])
     settings = _forwarding(tmp_path, monkeypatch, imap, backend)
     assert scan_inbox(settings, db_with_send).forwarded == []
+
+
+def test_spam_scan_rescues_mail_from_a_trusted_forwarder(tmp_path, monkeypatch,
+                                                         db_with_send):
+    fwd = ("From: alt@example.com\nTo: ada@example.com\n"
+           "Subject: Fwd: Re: opportunities @ Acme\nMessage-ID: <f-1@x>\n\nhello\n")
+    stranger = fwd.replace("alt@example.com", "spammer@example.net")
+    imap = FakeIMAP([], spam=[fwd, stranger])
+    monkeypatch.setattr(inbox.imaplib, "IMAP4_SSL", imap)
+    settings = _settings(tmp_path)
+    settings.rescue_from = ("alt@example.com",)
+    scan = scan_inbox(settings, db_with_send, spam=True)
+    assert scan.rescued == ["alt@example.com"]
+    assert [m[1] for m in imap.moved] == [b"1"]
+    assert scan.replied == []

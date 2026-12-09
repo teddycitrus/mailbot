@@ -229,6 +229,9 @@ class Settings:
     # Where alerts go. A second account mailing its alerts to itself would
     # mail an inbox nobody reads, so a lane points this at the operator.
     alert_to: str = ""
+    # Addresses whose mail the Spam scan always moves to the inbox: the
+    # second account, whose forwarded replies Gmail tends to file as spam.
+    rescue_from: tuple[str, ...] = ()
     # How often the send timer fires. The day's allowance is spread across
     # the ticks left in each recipient's window instead of a fixed number
     # per tick, which had capped a timezone at about 27 a day whatever the
@@ -344,6 +347,7 @@ class Settings:
             send_ramp_max_growth=max(0, _int("SEND_RAMP_MAX_GROWTH", 2)),
             lane=lane,
             alert_to=os.getenv("ALERT_TO", "").strip(),
+            rescue_from=_split(os.getenv("RESCUE_FROM", "")),
             send_tick_minutes=max(1, _int("SEND_TICK_MINUTES", 15)),
             followup_share_pct=min(100, max(0, _int("FOLLOWUP_SHARE_PCT", 33))),
             volume_guesses=_bool("VOLUME_GUESSES", False),

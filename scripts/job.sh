@@ -55,6 +55,9 @@ case "$job" in
         # recipient's window themselves.
         run inbox --days 1 --limit 40
         volume inbox --days 1 --limit 40
+        # Replies the volume inbox just forwarded can land in main's Spam;
+        # RESCUE_FROM moves them out in the same tick.
+        run inbox --spam --days 1 --limit 40
         run mirror --limit 25 --days 2
         run send --limit 50
         run followup --limit 50
