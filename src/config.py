@@ -232,6 +232,12 @@ class Settings:
     # Addresses whose mail the Spam scan always moves to the inbox: the
     # second account, whose forwarded replies Gmail tends to file as spam.
     rescue_from: tuple[str, ...] = ()
+    # The main account's IMAP login, for a second lane whose ALERT_TO is the
+    # main address: forwarded replies are put straight into its INBOX, since
+    # Gmail files a mailed forward from the second account as spam.
+    drop_imap_host: str = ""
+    drop_imap_user: str = ""
+    drop_imap_pass: str = ""
     # How often the send timer fires. The day's allowance is spread across
     # the ticks left in each recipient's window instead of a fixed number
     # per tick, which had capped a timezone at about 27 a day whatever the
@@ -267,10 +273,16 @@ class Settings:
     def load(cls, env_file: str | os.PathLike[str] | None = ".env",
              lane: str = MAIN_LANE) -> "Settings":
         lane = (lane or MAIN_LANE).strip().lower()
+        base: dict[str, str] = {}
         if lane != MAIN_LANE:
+            if env_file and Path(env_file).exists():
+                base = _read_env_file(Path(env_file))
             # Before the main file, and over the environment, because
             # load_dotenv below never overrides a value already set.
             _apply_lane(env_file, lane)
+        alert_to = os.getenv("ALERT_TO", "").strip()
+        drop = (base.get("IMAP_USER", "").strip().lower() == alert_to.lower()
+                and bool(alert_to) and bool(base.get("IMAP_PASS")))
         if env_file and Path(env_file).exists():
             load_dotenv(env_file, override=False)
         return cls(
@@ -346,7 +358,10 @@ class Settings:
             catchall_strict_bounce_pct=max(0, _int("CATCHALL_STRICT_BOUNCE_PCT", 3)),
             send_ramp_max_growth=max(0, _int("SEND_RAMP_MAX_GROWTH", 2)),
             lane=lane,
-            alert_to=os.getenv("ALERT_TO", "").strip(),
+            alert_to=alert_to,
+            drop_imap_host=base.get("IMAP_HOST", "").strip() if drop else "",
+            drop_imap_user=base.get("IMAP_USER", "").strip() if drop else "",
+            drop_imap_pass=base.get("IMAP_PASS", "") if drop else "",
             rescue_from=_split(os.getenv("RESCUE_FROM", "")),
             send_tick_minutes=max(1, _int("SEND_TICK_MINUTES", 15)),
             followup_share_pct=min(100, max(0, _int("FOLLOWUP_SHARE_PCT", 33))),

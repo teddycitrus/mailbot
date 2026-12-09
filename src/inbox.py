@@ -20,7 +20,9 @@ and anything from someone we wrote to is moved back to the inbox.
 
 A second sending account is an inbox nobody reads, so with ALERT_TO set to
 another address every human reply it gets (not auto-replies, not opt-outs)
-is forwarded there once, with Reply-To set to the person who wrote.
+goes there once. When ALERT_TO is the main account, the reply is put straight
+into its INBOX over IMAP, since Gmail files a mailed forward as spam;
+otherwise it is mailed as a forward with Reply-To set to the person who wrote.
 
 A bounce notice about someone we mailed is moved to Trash once it is
 recorded. Notices about anyone else are left alone, since the main account
@@ -385,9 +387,43 @@ def build_forward(settings, incoming, to: str) -> EmailMessage:
     return msg
 
 
+def drop_forwards(settings, db, pending: list, result: "InboxScan") -> None:
+    """Put each reply, unchanged and unread, straight into the main INBOX."""
+    try:
+        conn = imaplib.IMAP4_SSL(settings.drop_imap_host or settings.imap_host,
+                                 settings.imap_port)
+        conn.login(settings.drop_imap_user, settings.drop_imap_pass)
+    except Exception as exc:
+        print(f"inbox: could not log in to {settings.drop_imap_user}: "
+              f"{type(exc).__name__}: {exc}")
+        return
+    try:
+        for key, sender, message in pending:
+            # Stamped now, not with its own Date, so one found late sits at
+            # the top of the inbox instead of days down.
+            stamp = imaplib.Time2Internaldate(time.time())
+            try:
+                typ, _ = conn.append("INBOX", "", stamp, message.as_bytes())
+            except Exception as exc:
+                typ = f"{type(exc).__name__}: {exc}"
+            if typ == "OK":
+                db.log("reply_forward", sender, key[:200])
+                result.forwarded.append(sender)
+            else:
+                print(f"inbox: could not put the reply from {sender} in the main inbox: {typ}")
+    finally:
+        try:
+            conn.logout()
+        except Exception:
+            pass
+
+
 def send_forwards(settings, db, pending: list, result: "InboxScan") -> None:
     to = forward_target(settings)
     if not pending or not to:
+        return
+    if getattr(settings, "drop_imap_user", "") and getattr(settings, "drop_imap_pass", ""):
+        drop_forwards(settings, db, pending, result)
         return
     try:
         with make_backend(settings) as backend:

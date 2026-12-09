@@ -659,3 +659,39 @@ def test_spam_scan_rescues_mail_from_a_trusted_forwarder(tmp_path, monkeypatch,
     assert scan.rescued == ["alt@example.com"]
     assert [m[1] for m in imap.moved] == [b"1"]
     assert scan.replied == []
+
+
+def test_with_the_main_login_a_reply_goes_straight_into_its_inbox(
+        tmp_path, monkeypatch, db_with_send):
+    backend = FakeBackend()
+    imap = FakeIMAP([_reply(extra="Date: Fri, 20 Nov 2026 08:18:34 -0500").as_string()])
+    settings = _forwarding(tmp_path, monkeypatch, imap, backend)
+    settings.drop_imap_host, settings.drop_imap_user = "imap.example.com", "main@example.com"
+    settings.drop_imap_pass = "p"
+
+    first = scan_inbox(settings, db_with_send)
+    again = scan_inbox(settings, db_with_send)
+
+    assert first.forwarded == ["stefan@acme.ai"] and again.forwarded == []
+    assert backend.sent == []
+    inbox_drops = [a for a in imap.appended if a[0] == "INBOX"]
+    assert len(inbox_drops) == 1
+    mailbox, flags, raw = inbox_drops[0]
+    assert flags == "" and b"From: Stefan Weber <stefan@acme.ai>" in raw
+
+
+def test_a_lane_gets_the_main_login_only_when_alerting_main(tmp_path, monkeypatch):
+    from src.config import Settings
+    for key in ("ALERT_TO", "IMAP_USER", "IMAP_PASS", "IMAP_HOST", "FROM_EMAIL",
+                "SMTP_USER", "SMTP_PASS"):
+        monkeypatch.setenv(key, "")
+    main = tmp_path / ".env"
+    main.write_text("IMAP_HOST=imap.gmail.com\nIMAP_USER=main@example.com\n"
+                    "IMAP_PASS=mainpass\nFROM_EMAIL=main@example.com\n", encoding="utf-8")
+    (tmp_path / ".env.volume").write_text(
+        "FROM_EMAIL=alt@example.com\nSMTP_USER=alt@example.com\nSMTP_PASS=a\n"
+        "IMAP_USER=alt@example.com\nIMAP_PASS=altpass\nALERT_TO=main@example.com\n",
+        encoding="utf-8")
+    s = Settings.load(main, lane="volume")
+    assert (s.imap_user, s.drop_imap_user, s.drop_imap_pass) == (
+        "alt@example.com", "main@example.com", "mainpass")
