@@ -68,6 +68,9 @@ case "$job" in
         if [ -f "$root/.env.volume" ]; then run mirror --limit 25 --days 2; fi
         ;;
     draft)
+        # The re-run round (RERUN_START): anyone newly due a second first
+        # email goes back to pending before drafting. A no-op until then.
+        run rerun
         run queue --limit 25
         run mirror --limit 50
         ;;
@@ -86,6 +89,7 @@ case "$job" in
         # Next permutation for anyone whose guess hard-bounced, so it is
         # drafted below. Also a no-op unless VOLUME_GUESSES is on.
         run retry-guesses
+        run rerun
         run queue --limit 300
         run mirror --limit 60
         run stats

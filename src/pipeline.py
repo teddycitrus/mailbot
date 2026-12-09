@@ -538,6 +538,56 @@ class Pipeline:
         _print_table(report.lines, ("email", "state", "detail"))
         return report.added
 
+    def rerun(self, limit: int = 0, dry_run: bool = False) -> int:
+        """Reopen the people the re-run round writes to again.
+
+        From RERUN_START on, everyone first mailed before that date who is
+        still worth writing to (see Database.rerun_candidates) goes back to
+        pending, keeping their old status in rerun_from, and drafting and
+        sending treat them as new from there, with one bump of their own.
+        Each person is reopened once, after their last message is
+        RERUN_GAP_DAYS old, so this runs daily and picks up stragglers.
+        """
+        start = (self.settings.rerun_start or "").strip()
+        if not start:
+            print("rerun: off (RERUN_START is empty)")
+            return 0
+        today = local_date(self.settings.send_timezone)
+        if today < start and not dry_run:
+            print(f"rerun: waiting for {start}")
+            return 0
+        before = f"{start}T00:00:00+00:00"
+        last_by = (datetime.now(timezone.utc)
+                   - timedelta(days=self.settings.rerun_gap_days)).isoformat(
+                       timespec="seconds")
+        rows = self.db.rerun_candidates(before, last_by)
+        # One address per person: the one mailed last is the one that works.
+        people: dict = {}
+        for row in rows:
+            key = (self.db.company_key(row["company_id"]) if row["company_id"] else row["email"],
+                   (row["first_name"] or "").strip().lower(),
+                   (row["last_name"] or "").strip().lower() or row["email"])
+            if key not in people or row["last_sent_at"] > people[key]["last_sent_at"]:
+                people[key] = row
+        tally: Counter = Counter()
+        reopened = 0
+        for row in sorted(people.values(), key=lambda r: r["id"]):
+            if limit and reopened >= limit:
+                break
+            lane = self.db.rerun_reachable(row)
+            if lane is None:
+                tally["no lane may mail it under today's rules"] += 1
+                continue
+            tally[f"reopened from {row['status']}" + (f", {lane} lane" if lane else "")] += 1
+            if not dry_run:
+                self.db.reopen_for_rerun(row["id"], lane)
+                self.db.log("rerun_reopen", row["email"], row["status"])
+            reopened += 1
+        verb = "would reopen" if dry_run else "reopened"
+        print(f"rerun: {verb} {reopened} of {len(rows)} candidate address(es)")
+        _print_table(sorted(tally.items()), ("outcome", "people"))
+        return reopened
+
     def queue(self, limit: int, target: int = 0) -> int:
         """Render drafts. With a target, only enough to reach that depth.
 
@@ -593,9 +643,14 @@ class Pipeline:
             reserved = (row["lane"] if "lane" in row.keys() else "") or ""
             if room[bool(reserved)] <= 0:
                 continue
+            # A reopened contact already took a message without bouncing,
+            # so neither the confidence floor nor the head count applies; only
+            # a company that has said something this round holds it.
+            since = (row["rerun_at"] if "rerun_at" in row.keys() else "") or ""
             # A reserved guess sits under MIN_CONFIDENCE by design, and is
             # judged at send time by the volume lane's own brake instead.
-            if not reserved and row["confidence"] < self.settings.min_confidence:
+            if (not reserved and not since
+                    and row["confidence"] < self.settings.min_confidence):
                 rows.append((row["email"], "skip",
                              f"confidence {row['confidence']} < "
                              f"{self.settings.min_confidence}"))
@@ -604,7 +659,12 @@ class Pipeline:
             if not allowed:
                 rows.append((row["email"], "skip", why))
                 continue
-            if row["company_id"]:
+            if row["company_id"] and since:
+                why = self.db.company_closed(row["company_id"], since=since)
+                if why:
+                    rows.append((row["email"], "skip", why))
+                    continue
+            elif row["company_id"]:
                 open_, why = self.db.company_slot(
                     row["company_id"], self.settings.max_contacts_per_company,
                     row["provenance"] or "")
@@ -948,8 +1008,11 @@ class Pipeline:
                 continue
             # Asked with the draft's provenance: a guess retry is the one
             # draft a colleague's guess bounce does not close the company to.
-            closed = self.db.company_closed(
-                company, (draft["provenance"] if "provenance" in draft.keys() else "") or "")
+            since = (draft["rerun_at"] if "rerun_at" in draft.keys() else "") or ""
+            closed = (self.db.company_closed(company, since=since) if since else
+                      self.db.company_closed(
+                          company,
+                          (draft["provenance"] if "provenance" in draft.keys() else "") or ""))
             if closed:
                 held.append((draft, closed))
                 if not self.settings.dry_run:

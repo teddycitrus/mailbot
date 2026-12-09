@@ -135,6 +135,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("email")
     sub.add_parser("stats", help="print the summary tables")
     sub.add_parser("subjects", help="reply rate for each subject line under test")
+    p = sub.add_parser("rerun", help="reopen everyone due a second first email (RERUN_START)")
+    p.add_argument("--limit", type=int, default=0, help="most people to reopen, 0 for all")
+    p.add_argument("--dry-run", action="store_true",
+                   help="count who would be reopened, even before RERUN_START")
+    p.add_argument("--allow", nargs="+", default=[], metavar="EMAIL",
+                   help="mark a reply as not right now, so the re-run writes again")
+    p.add_argument("--decline", nargs="+", default=[], metavar="EMAIL",
+                   help="mark a reply as a no, closing the company for the re-run")
     p = sub.add_parser("health", help="check everything and alert if it is broken")
     p.add_argument("--no-email", dest="email", action="store_false",
                    help="print the report without mailing it")
@@ -307,6 +315,23 @@ def main(argv: list[str] | None = None) -> int:
             print(f"suppressed {args.email}")
         elif args.command == "stats":
             pipeline.summary()
+        elif args.command == "rerun":
+            db = pipeline.db
+            for addr in (a.lower() for a in args.allow):
+                if db.conn.execute("SELECT 1 FROM events WHERE kind = 'rerun_ok' "
+                                   "AND ref = ?", (addr,)).fetchone() is None:
+                    db.log("rerun_ok", addr, "marked by hand")
+                print(f"rerun: {addr} marked not right now")
+            for addr in (a.lower() for a in args.decline):
+                db.conn.execute("DELETE FROM events WHERE kind = 'rerun_ok' AND ref = ?",
+                                (addr,))
+                db.conn.commit()
+                if not db.is_suppressed(addr):
+                    db.suppress(addr, "declined")
+                    db.log("declined", addr, "marked by hand")
+                print(f"rerun: {addr} marked declined")
+            if not (args.allow or args.decline):
+                pipeline.rerun(args.limit, dry_run=args.dry_run)
         elif args.command == "subjects":
             rows = []
             for r in pipeline.db.subject_test():

@@ -238,6 +238,12 @@ class Settings:
     drop_imap_host: str = ""
     drop_imap_user: str = ""
     drop_imap_pass: str = ""
+    # The re-run round: from this local date (YYYY-MM-DD), everyone mailed
+    # before it who has not said no is written to once more with the current
+    # template. Empty turns it off. Nobody is reopened until their last
+    # message is RERUN_GAP_DAYS old.
+    rerun_start: str = ""
+    rerun_gap_days: int = 21
     # How often the send timer fires. The day's allowance is spread across
     # the ticks left in each recipient's window instead of a fixed number
     # per tick, which had capped a timezone at about 27 a day whatever the
@@ -362,6 +368,8 @@ class Settings:
             drop_imap_host=base.get("IMAP_HOST", "").strip() if drop else "",
             drop_imap_user=base.get("IMAP_USER", "").strip() if drop else "",
             drop_imap_pass=base.get("IMAP_PASS", "") if drop else "",
+            rerun_start=os.getenv("RERUN_START", "").strip(),
+            rerun_gap_days=max(0, _int("RERUN_GAP_DAYS", 21)),
             rescue_from=_split(os.getenv("RESCUE_FROM", "")),
             send_tick_minutes=max(1, _int("SEND_TICK_MINUTES", 15)),
             followup_share_pct=min(100, max(0, _int("FOLLOWUP_SHARE_PCT", 33))),

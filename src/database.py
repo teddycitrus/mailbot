@@ -17,7 +17,8 @@ from .models import (
     BOUNCED, CATCHALL, Company, Contact, ENRICHED, GUESS_PROVENANCE, MAIN_LANE,
     NO_CONTACTS, PENDING, PROV_GUESS_RETRY, QUEUED, REPLIED, SENT,
     SKIP_CATCHALL_UNPROVABLE, SKIP_MX_UNRESOLVED,
-    SKIP_PROBE_UNAVAILABLE, SUPPRESSED, VERIFIED, lane_deliverable,
+    SKIP_PROBE_UNAVAILABLE, SUPPRESSED, VERIFIED, VOLUME_LANE, lane_deliverable,
+    volume_tier,
 )
 from .verifier import is_personal_mailbox, sendable_address_class
 
@@ -240,6 +241,10 @@ class Database:
             # The only lane allowed to mail this contact, "" for any.
             ("contacts", "lane", "TEXT DEFAULT ''"),
             ("drafts", "subject_variant", "TEXT DEFAULT ''"),
+            # The re-run round: when this contact was reopened for a second
+            # first email, and the status it had before. See Database.rerun.
+            ("contacts", "rerun_at", "TEXT DEFAULT ''"),
+            ("contacts", "rerun_from", "TEXT DEFAULT ''"),
         ):
             have = {row[1] for row in self.conn.execute(f"PRAGMA table_info({table})")}
             if column not in have:
@@ -454,14 +459,16 @@ class Database:
         fam_marks, family = self._family_marks(company_id)
         return int(self.conn.execute(
             f"""SELECT COUNT(*) FROM contacts
-               WHERE company_id IN ({fam_marks}) AND status IN (?,?,?,?)"""
+               WHERE company_id IN ({fam_marks})
+                 AND (status IN (?,?,?,?) OR COALESCE(rerun_at, '') <> '')"""
             + (f" AND NOT (status = ? AND provenance IN ({marks})"
                " AND verify_status = 'catchall' AND lane = 'volume')" if skip_failed else ""),
             (*family, SENT, REPLIED, BOUNCED, QUEUED)
             + ((BOUNCED, *GUESS_PROVENANCE) if skip_failed else ()),
         ).fetchone()[0])
 
-    def company_closed(self, company_id: int, provenance: str = "") -> str:
+    def company_closed(self, company_id: int, provenance: str = "",
+                       since: str = "") -> str:
         """Why nobody else at this company should be written to, or "".
 
         A reply means the conversation is happening; writing to a colleague
@@ -473,17 +480,38 @@ class Database:
         that hard-bounced disproved one convention at the company, which is
         exactly what the retry corrects, so that bounce does not close the
         company to it. A reply or an opt-out still does.
+
+        For a re-run draft, asked with `since` (its reopening time): only a no
+        closes the company, or a reply that came in after the reopening. The
+        first round's "not right now" replies are why the round exists.
         """
         fam_marks, family = self._family_marks(company_id)
+        if since:
+            no = self.conn.execute(
+                f"""SELECT s.reason FROM contacts c
+                    JOIN suppression s ON s.email = c.email
+                    WHERE c.company_id IN ({fam_marks})
+                      AND s.reason IN ('opt-out reply', 'declined')
+                    LIMIT 1""", family).fetchone()
+            if no:
+                return f"a colleague's {no['reason']}"
+            spoke = self.conn.execute(
+                f"""SELECT 1 FROM events e JOIN contacts c ON c.email = e.ref
+                    WHERE c.company_id IN ({fam_marks})
+                      AND e.kind IN ('reply', 'opt_out') AND e.created_at >= ?
+                    LIMIT 1""", (*family, since)).fetchone()
+            return "someone there replied this round" if spoke else ""
         rows = self.conn.execute(
-            f"""SELECT c.status, c.provenance, c.verify_status, c.lane, s.reason
+            f"""SELECT c.status, c.provenance, c.verify_status, c.lane, s.reason,
+                      c.rerun_from
                FROM contacts c
                LEFT JOIN suppression s ON s.email = c.email
                WHERE c.company_id IN ({fam_marks})
-                 AND (c.status = ? OR s.reason IN ('opt-out reply', 'hard bounce'))""",
-            (*family, REPLIED),
+                 AND (c.status = ? OR c.rerun_from = ?
+                      OR s.reason IN ('opt-out reply', 'declined', 'hard bounce'))""",
+            (*family, REPLIED, REPLIED),
         ).fetchall()
-        if any(row["status"] == REPLIED for row in rows):
+        if any(REPLIED in (row["status"], row["rerun_from"]) for row in rows):
             return "someone there already replied"
         for row in rows:
             # Only the volume lane's own catch-all guesses: see _VOLUME_GUESS.
@@ -565,19 +593,23 @@ class Database:
         if self.is_suppressed(email):
             return False, "suppressed"
         row = self.conn.execute(
-            "SELECT status, verify_status, provenance, lane FROM contacts WHERE email = ?",
-            (email,)
+            "SELECT status, verify_status, provenance, lane, rerun_at FROM contacts "
+            "WHERE email = ?", (email,)
         ).fetchone()
         if row and row["status"] in {SENT, REPLIED, BOUNCED, SUPPRESSED}:
             return False, f"already {row['status']}"
         # Any lane's send counts: a person is written to once, by one account.
+        # In the re-run round, once more: only sends since the reopening count.
+        since = (row["rerun_at"] or "") if row else ""
         prior = self.conn.execute(
-            "SELECT 1 FROM sends WHERE email = ? AND status IN ('sent', 'sending')",
-            (email,)
+            "SELECT 1 FROM sends WHERE email = ? AND status IN ('sent', 'sending') "
+            "AND COALESCE(sent_at, '') >= ?",
+            (email, since)
         ).fetchone()
         if prior:
             return False, "already in send log"
-        twin = self.same_person_elsewhere(email)
+        # A reopened contact is the address that already reached this person.
+        twin = "" if since else self.same_person_elsewhere(email)
         if twin:
             return False, f"same person as {twin}"
         # A stored contact is mailed only once its own mailbox accepted an SMTP
@@ -617,16 +649,23 @@ class Database:
             return False, _undeliverable_reason(row, self.lane)
         # The bump goes from the account the first message came from, so it
         # threads under it and reads as the same person writing again.
-        first = self.first_send_lane(email)
+        first = self.first_send_lane(email, self.rerun_since(email))
         if first and first != self.lane:
             return False, f"first mailed from the {first} lane"
         return True, ""
 
-    def first_send_lane(self, email: str) -> str:
+    def first_send_lane(self, email: str, since: str = "") -> str:
         row = self.conn.execute(
             "SELECT lane FROM sends WHERE email = ? AND status IN ('sent', 'sending') "
-            "ORDER BY id LIMIT 1", (email.lower().strip(),)).fetchone()
+            "AND COALESCE(sent_at, '') >= ? ORDER BY id LIMIT 1",
+            (email.lower().strip(), since)).fetchone()
         return (row["lane"] or MAIN_LANE) if row else ""
+
+    def rerun_since(self, email: str) -> str:
+        """When this contact was reopened for the re-run round, or ""."""
+        row = self.conn.execute("SELECT rerun_at FROM contacts WHERE email = ?",
+                                (email.lower().strip(),)).fetchone()
+        return (row["rerun_at"] or "") if row else ""
 
     def is_suppressed(self, email: str) -> bool:
         return self.conn.execute(
@@ -654,7 +693,8 @@ class Database:
                ON CONFLICT(contact_id) DO UPDATE SET
                  subject=excluded.subject, body=excluded.body,
                  attachments=excluded.attachments, status='queued',
-                 subject_variant=excluded.subject_variant""",
+                 subject_variant=excluded.subject_variant,
+                 created_at=excluded.created_at""",
             (contact_id, subject, body, "|".join(attachments), _now(), subject_variant),
         )
         self.conn.execute(
@@ -672,6 +712,7 @@ class Database:
         return self.conn.execute(
             """SELECT d.*, c.email, c.first_name, c.last_name, c.role, c.company_id,
                       c.verify_status, c.provenance, c.lane AS contact_lane,
+                      c.rerun_at,
                       co.name AS company_name, co.location AS company_location
                FROM drafts d
                JOIN contacts c ON c.id = d.contact_id
@@ -774,28 +815,40 @@ class Database:
                       MAX(s.sent_at) AS last_sent_at,
                       (SELECT message_id FROM sends s2
                         WHERE s2.contact_id = c.id AND s2.status = 'sent'
+                          AND COALESCE(s2.sent_at, '') >= COALESCE(c.rerun_at, '')
                         ORDER BY s2.id LIMIT 1) AS first_message_id,
                       (SELECT subject FROM sends s3
                         WHERE s3.contact_id = c.id AND s3.status = 'sent'
+                          AND COALESCE(s3.sent_at, '') >= COALESCE(c.rerun_at, '')
                         ORDER BY s3.id LIMIT 1) AS first_subject
                FROM contacts c
                -- A "sending" row is an attempt whose outcome was never
-               -- recorded; it counts, so the bump is never repeated.
+               -- recorded; it counts, so the bump is never repeated. In the
+               -- re-run round only that round's sends count.
                JOIN sends s ON s.contact_id = c.id AND s.status IN ('sent', 'sending')
+                 AND COALESCE(s.sent_at, '') >= COALESCE(c.rerun_at, '')
                LEFT JOIN companies co ON co.id = c.company_id
                WHERE c.status = ?
                  AND c.email NOT IN (SELECT email FROM suppression)
                  -- A colleague answered or opted out, so the company has
                  -- spoken and a bump to this person would talk over them.
+                 -- In the re-run round, only a reply since the reopening.
                  AND NOT EXISTS (
                      SELECT 1 FROM contacts o
                      LEFT JOIN suppression os ON os.email = o.email
                      WHERE o.company_id = c.company_id AND o.id <> c.id
-                       AND (o.status = ? OR os.reason = 'opt-out reply'))
+                       AND ((o.status = ? AND COALESCE(c.rerun_at, '') = '')
+                            OR os.reason IN ('opt-out reply', 'declined')
+                            OR EXISTS (SELECT 1 FROM events oe
+                                       WHERE oe.ref = o.email
+                                         AND oe.kind IN ('reply', 'opt_out')
+                                         AND COALESCE(c.rerun_at, '') <> ''
+                                         AND oe.created_at >= c.rerun_at)))
                  -- Bumped by the account that wrote first, so it threads.
                  AND COALESCE((SELECT s5.lane FROM sends s5
                                 WHERE s5.contact_id = c.id
                                   AND s5.status IN ('sent', 'sending')
+                                  AND COALESCE(s5.sent_at, '') >= COALESCE(c.rerun_at, '')
                                 ORDER BY s5.id LIMIT 1), ?) = ?
                GROUP BY c.id
                HAVING COUNT(s.id) < ? AND MAX(s.sent_at) <= ?
@@ -1196,6 +1249,61 @@ class Database:
         )
         self.conn.commit()
 
+    # ---------- the re-run round ----------
+
+    def rerun_candidates(self, before: str, last_sent_by: str) -> list[sqlite3.Row]:
+        """People to write to once more, with the current template.
+
+        Everyone first mailed before `before` (UTC ISO) whose last message is
+        older than `last_sent_by`, who is still a real, reachable person, and
+        who has not said no: not bounced, not suppressed for any reason, and,
+        if they answered, only when the answer was "not right now" (logged as
+        a rerun_ok event). A no from anyone at a company closes it. Not yet
+        reopened, and named, since drafting refuses a nameless contact.
+        """
+        return self.conn.execute(
+            """SELECT c.*, MAX(s.sent_at) AS last_sent_at
+               FROM contacts c
+               JOIN sends s ON s.contact_id = c.id AND s.status = 'sent'
+               WHERE COALESCE(c.rerun_at, '') = ''
+                 AND COALESCE(c.first_name, '') <> ''
+                 AND (c.status = ?
+                      OR (c.status = ? AND EXISTS (
+                          SELECT 1 FROM events e
+                          WHERE e.kind = 'rerun_ok' AND e.ref = c.email)))
+                 AND c.email NOT IN (SELECT email FROM suppression)
+                 AND NOT EXISTS (
+                     SELECT 1 FROM contacts o JOIN suppression os ON os.email = o.email
+                     WHERE o.company_id = c.company_id
+                       AND os.reason IN ('opt-out reply', 'declined'))
+               GROUP BY c.id
+               HAVING MIN(s.sent_at) < ? AND MAX(s.sent_at) <= ?
+               ORDER BY c.id""",
+            (SENT, REPLIED, before, last_sent_by),
+        ).fetchall()
+
+    def rerun_reachable(self, row) -> str:
+        """The lane a reopened contact goes from, "" for any, or None when no
+        lane may mail it under today's rules."""
+        if not is_personal_mailbox(row["email"]):
+            return None
+        reserved = _reserved(row)
+        if lane_deliverable(row["verify_status"], row["provenance"], reserved,
+                            reserved or MAIN_LANE):
+            return reserved
+        if volume_tier(row["verify_status"], row["provenance"]):
+            return VOLUME_LANE
+        return None
+
+    def reopen_for_rerun(self, contact_id: int, lane: str) -> None:
+        now = _now()
+        self.conn.execute(
+            """UPDATE contacts SET rerun_from = status, rerun_at = ?, status = ?,
+                                   lane = ?
+               WHERE id = ? AND COALESCE(rerun_at, '') = ''""",
+            (now, PENDING, lane, contact_id))
+        self.conn.commit()
+
     def subject_test(self) -> list[sqlite3.Row]:
         """First emails sent, bounced and answered, per subject line and lane.
 
@@ -1213,7 +1321,8 @@ class Database:
                FROM drafts d
                JOIN contacts c ON c.id = d.contact_id
                JOIN sends s ON s.id = (SELECT MIN(id) FROM sends
-                                       WHERE contact_id = c.id AND status = 'sent')
+                                       WHERE contact_id = c.id AND status = 'sent'
+                                         AND COALESCE(sent_at, '') >= d.created_at)
                LEFT JOIN suppression x ON x.email = c.email
                WHERE d.status = 'sent' AND d.subject_variant != ''
                GROUP BY d.subject_variant, s.lane

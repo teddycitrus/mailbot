@@ -86,6 +86,48 @@ AUTO_REPLY_SUBJECT = re.compile(
     r"(?i)^\s*(automatic reply|auto[- ]?reply|autoreply|auto:|out of (the )?office)"
 )
 
+# Two kinds of human answer that decide the re-run round (Database.
+# rerun_candidates). A no closes the company for good. A "not right now" is
+# exactly who the round writes to again. A no wins when a reply has both:
+# "we'll have to pass this time, but stay in touch" is a no.
+DECLINED = re.compile(
+    r"(?i)\b(pass (?:on (?:this|it)|this time|for now)|(?:we'?ll|we will|have to|going to) pass|"
+    r"sadly,? no\b|no,? thanks?\b|no thank you|don'?t do this|not (?:a|the right) (?:good )?fit|"
+    r"won'?t be (?:moving forward|able to)|decided not to|not something we)")
+NOT_NOW = re.compile(
+    r"(?i)\b(not (?:currently |actively )?(?:hiring|recruiting)|"
+    r"(?:no|any) (?:openings?|roles?|positions?) (?:at the moment|right now|at this time|currently)|"
+    r"not hiring\b.{0,60}\b(?:right now|at the moment|at this time|currently|yet)|"
+    r"(?:right now|at the moment|at this time|currently)\b.{0,40}\b(?:hiring|interns?|roles?)|"
+    r"too early|reach out (?:again )?(?:in|later|closer|down)|circle back|get back in touch|"
+    r"check back|keep (?:your|you)\b.{0,30}\bon file|keep your (?:note|details|resume|info)|"
+    r"in the future|down the line|hiring capacity|when we open|later in the year|"
+    r"closer to (?:the )?summer|next year)")
+
+
+def rerun_verdict(body: str) -> str:
+    """"declined", "not now", or "" when the reply is neither."""
+    text = strip_quoted(body)
+    if DECLINED.search(text):
+        return "declined"
+    if NOT_NOW.search(text):
+        return "not now"
+    return ""
+
+
+def record_rerun_verdict(db, who: str, message) -> str:
+    verdict = rerun_verdict(plain_body(message))
+    if verdict == "declined":
+        if not db.is_suppressed(who):
+            db.suppress(who, "declined")
+            db.log("declined", who, header_text(message.get("Subject", ""))[:120])
+    elif verdict == "not now":
+        if db.conn.execute("SELECT 1 FROM events WHERE kind = 'rerun_ok' AND ref = ?",
+                           (who,)).fetchone() is None:
+            db.log("rerun_ok", who, "reply said not right now")
+    return verdict
+
+
 # Mailboxes nobody reads, which answer for a company without being a person.
 NO_REPLY_SENDER = re.compile(r"(?i)no-?reply|do-?not-?reply|unmonitored|autoreply|notifications?")
 
@@ -455,9 +497,14 @@ def scan_inbox(settings, db, days: int = 30, limit: int = 500,
     }
     # One draft per person. Later messages in the conversation are for a
     # human to answer, and redrafting on every scan would flood Drafts.
+    # A draft from before a contact's re-run round does not count: a reply
+    # to the second first email is a new conversation.
     drafted = {
         row["ref"]
-        for row in db.conn.execute("SELECT ref FROM events WHERE kind = 'reply_draft'")
+        for row in db.conn.execute(
+            """SELECT e.ref FROM events e LEFT JOIN contacts c ON c.email = e.ref
+               WHERE e.kind = 'reply_draft'
+                 AND (COALESCE(c.rerun_at, '') = '' OR e.created_at >= c.rerun_at)""")
     }
     forwarded = {
         row["detail"]
@@ -574,6 +621,9 @@ def scan_inbox(settings, db, days: int = 30, limit: int = 500,
                     db.set_contact_status(row["id"], REPLIED)
                     db.log("reply", who, subject[:120])
                     result.replied.append(who)
+                if not is_auto_reply(message) and not NO_REPLY_SENDER.search(
+                        sender.split("@")[0]):
+                    record_rerun_verdict(db, who, message)
 
             # Checked under both addresses: chat@ answering the note sent to
             # gina@ is logged as chat@, so checking only gina@ redrafted it
