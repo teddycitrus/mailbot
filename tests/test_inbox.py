@@ -556,3 +556,91 @@ def test_inbox_scan_never_reads_spam(tmp_path, monkeypatch, db_with_send):
     monkeypatch.setattr(inbox.imaplib, "IMAP4_SSL", imap)
     scan = scan_inbox(_settings(tmp_path), db_with_send)
     assert scan.replied == [] and imap.moved == []
+
+
+class FakeBackend:
+    def __init__(self, ok=True):
+        self.ok, self.sent = ok, []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return None
+
+    def send(self, msg):
+        self.sent.append(msg)
+        return SimpleNamespace(ok=self.ok, error="" if self.ok else "refused")
+
+
+def _forwarding(tmp_path, monkeypatch, imap, backend):
+    monkeypatch.setattr(inbox.imaplib, "IMAP4_SSL", imap)
+    monkeypatch.setattr(inbox, "make_backend", lambda _s: backend)
+    settings = _settings(tmp_path)
+    settings.alert_to = "main@example.com"
+    return settings
+
+
+def test_a_second_account_forwards_each_human_reply_once(tmp_path, monkeypatch,
+                                                          db_with_send):
+    backend = FakeBackend()
+    imap = FakeIMAP([_reply().as_string()])
+    settings = _forwarding(tmp_path, monkeypatch, imap, backend)
+
+    first = scan_inbox(settings, db_with_send)
+    again = scan_inbox(settings, db_with_send)
+
+    assert first.forwarded == ["stefan@acme.ai"] and again.forwarded == []
+    (msg,) = backend.sent
+    assert msg["To"] == "main@example.com"
+    assert msg["Subject"] == "Fwd: Re: opportunities @ Acme"
+    assert "stefan@acme.ai" in msg["Reply-To"]
+    assert "Not hiring right now" in msg.get_body(("plain",)).get_content()
+
+
+def test_a_reply_rescued_from_spam_is_forwarded(tmp_path, monkeypatch, db_with_send):
+    backend = FakeBackend()
+    imap = FakeIMAP([], spam=[_reply().as_string()])
+    settings = _forwarding(tmp_path, monkeypatch, imap, backend)
+    scan = scan_inbox(settings, db_with_send, spam=True)
+    assert scan.rescued == ["stefan@acme.ai"] and scan.forwarded == ["stefan@acme.ai"]
+
+
+def test_auto_replies_and_opt_outs_are_not_forwarded(tmp_path, monkeypatch, db_with_send):
+    backend = FakeBackend()
+    imap = FakeIMAP([
+        _reply(extra="Auto-Submitted: auto-replied").as_string(),
+        _reply(body="Please stop emailing me.").as_string(),
+    ])
+    settings = _forwarding(tmp_path, monkeypatch, imap, backend)
+    assert scan_inbox(settings, db_with_send).forwarded == []
+    assert backend.sent == []
+
+
+def test_no_forward_without_alert_to_or_when_it_is_this_account(tmp_path, monkeypatch,
+                                                               db_with_send):
+    backend = FakeBackend()
+    imap = FakeIMAP([_reply().as_string()])
+    settings = _forwarding(tmp_path, monkeypatch, imap, backend)
+    settings.alert_to = "ADA@example.com"
+    assert scan_inbox(settings, db_with_send).forwarded == []
+    del settings.alert_to
+    assert scan_inbox(settings, db_with_send).forwarded == []
+    assert backend.sent == []
+
+
+def test_a_failed_forward_is_retried_on_the_next_scan(tmp_path, monkeypatch, db_with_send):
+    imap = FakeIMAP([_reply().as_string()])
+    settings = _forwarding(tmp_path, monkeypatch, imap, FakeBackend(ok=False))
+    assert scan_inbox(settings, db_with_send).forwarded == []
+    monkeypatch.setattr(inbox, "make_backend", lambda _s: FakeBackend())
+    assert scan_inbox(settings, db_with_send).forwarded == ["stefan@acme.ai"]
+
+
+def test_a_noreply_mailbox_answering_in_our_thread_is_not_forwarded(
+        tmp_path, monkeypatch, db_with_send):
+    backend = FakeBackend()
+    imap = FakeIMAP([_reply(sender="Unmonitored <unmonitored+noreply@acme.ai>",
+                            body="This mailbox is not monitored.").as_string()])
+    settings = _forwarding(tmp_path, monkeypatch, imap, backend)
+    assert scan_inbox(settings, db_with_send).forwarded == []

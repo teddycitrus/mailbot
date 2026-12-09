@@ -18,6 +18,10 @@ Gmail sometimes files a real reply as spam, where nobody reads it and the
 follow-up goes out anyway. So once a day the Spam folder gets the same pass,
 and anything from someone we wrote to is moved back to the inbox.
 
+A second sending account is an inbox nobody reads, so with ALERT_TO set to
+another address every human reply it gets (not auto-replies, not opt-outs)
+is forwarded there once, with Reply-To set to the person who wrote.
+
 A bounce notice about someone we mailed is moved to Trash once it is
 recorded. Notices about anyone else are left alone, since the main account
 is also a personal mailbox.
@@ -33,13 +37,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from email.header import decode_header, make_header
 from email.message import EmailMessage
-from email.utils import parseaddr
+from email.utils import formatdate, make_msgid, parseaddr
 from pathlib import Path
 from typing import Optional
 
 from .emailer import (
     Template, build_message, extract_bounced_addresses, is_delay_notice, is_hard_bounce,
-    load_template, strip_re_prefix, validate_template,
+    load_template, make_backend, strip_re_prefix, validate_template,
 )
 from .models import BOUNCED, REPLIED
 from .hn_source import CONSUMER
@@ -80,6 +84,9 @@ AUTO_REPLY_SUBJECT = re.compile(
     r"(?i)^\s*(automatic reply|auto[- ]?reply|autoreply|auto:|out of (the )?office)"
 )
 
+# Mailboxes nobody reads, which answer for a company without being a person.
+NO_REPLY_SENDER = re.compile(r"(?i)no-?reply|do-?not-?reply|unmonitored|autoreply|notifications?")
+
 # One LIST response line: flags, hierarchy delimiter, mailbox name.
 LIST_LINE = re.compile(rb'^\((?P<flags>[^)]*)\)\s+(?:"[^"]*"|NIL)\s+(?P<name>.+)$')
 
@@ -92,6 +99,8 @@ class InboxScan:
     drafted: list[str] = field(default_factory=list)
     # Replies found in Spam and moved back to the inbox.
     rescued: list[str] = field(default_factory=list)
+    # Replies forwarded to ALERT_TO from a second account.
+    forwarded: list[str] = field(default_factory=list)
     # Bounce notices moved to Trash after being recorded.
     trashed: int = 0
     examined: int = 0
@@ -338,6 +347,61 @@ def save_draft(conn, mailbox: str, draft: EmailMessage) -> bool:
     return typ == "OK"
 
 
+def forward_target(settings) -> str:
+    """Where a second account's replies go: ALERT_TO, when it is elsewhere."""
+    target = (getattr(settings, "alert_to", "") or "").strip()
+    own = (settings.from_email or "").strip().lower()
+    return target if target and target.lower() != own else ""
+
+
+def forward_key(message) -> str:
+    """One forward per message, however many scans see it."""
+    mid = header_text(message.get("Message-ID", "")).strip()
+    if mid:
+        return mid
+    return "|".join(header_text(message.get(h, "")).strip()
+                    for h in ("From", "Date", "Subject"))
+
+
+def build_forward(settings, incoming, to: str) -> EmailMessage:
+    """A plain forward of `incoming` to `to`, the original attached whole."""
+    sender = header_text(incoming.get("From", ""))
+    subject = header_text(incoming.get("Subject", ""))
+    head = "\n".join(f"{h}: {header_text(incoming.get(h, ''))}"
+                     for h in ("From", "Date", "Subject", "To")
+                     if incoming.get(h))
+    msg = EmailMessage()
+    msg["From"] = settings.from_email
+    msg["To"] = to
+    msg["Subject"] = f"Fwd: {subject}"
+    msg["Reply-To"] = sender
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain=settings.from_email.split("@")[-1] or None)
+    msg.set_content(
+        f"Draft answer saved in {settings.from_email} Drafts.\n\n"
+        f"---------- Forwarded message ----------\n{head}\n\n{plain_body(incoming)}\n")
+    msg.add_attachment(incoming.as_bytes(), maintype="message", subtype="rfc822",
+                       filename="original.eml")
+    return msg
+
+
+def send_forwards(settings, db, pending: list, result: "InboxScan") -> None:
+    to = forward_target(settings)
+    if not pending or not to:
+        return
+    try:
+        with make_backend(settings) as backend:
+            for key, sender, message in pending:
+                sent = backend.send(build_forward(settings, message, to))
+                if sent.ok:
+                    db.log("reply_forward", sender, key[:200])
+                    result.forwarded.append(sender)
+                else:
+                    print(f"inbox: could not forward the reply from {sender}: {sent.error}")
+    except Exception as exc:
+        print(f"inbox: could not forward replies to {to}: {type(exc).__name__}: {exc}")
+
+
 def scan_inbox(settings, db, days: int = 30, limit: int = 500,
                spam: bool = False) -> InboxScan:
     """Classify recent inbox mail against the people we have written to.
@@ -359,6 +423,12 @@ def scan_inbox(settings, db, days: int = 30, limit: int = 500,
         row["ref"]
         for row in db.conn.execute("SELECT ref FROM events WHERE kind = 'reply_draft'")
     }
+    forwarded = {
+        row["detail"]
+        for row in db.conn.execute("SELECT detail FROM events WHERE kind = 'reply_forward'")
+    }
+    forward = bool(forward_target(settings))
+    to_forward: list = []
     reply_template = load_reply_template(settings.reply_template_path)
     mailbox: Optional[str] = None
     own_domain = settings.from_email.split("@")[-1] if settings.from_email else ""
@@ -443,7 +513,15 @@ def scan_inbox(settings, db, days: int = 30, limit: int = 500,
                 rescue.append(uid)
                 result.rescued.append(sender)
 
-            if is_refusal(message):
+            refusal = is_refusal(message)
+            if (forward and not refusal and not is_auto_reply(message)
+                    and not NO_REPLY_SENDER.search(sender.split("@")[0])):
+                key = forward_key(message)
+                if key[:200] not in forwarded:
+                    forwarded.add(key[:200])
+                    to_forward.append((key, sender, message))
+
+            if refusal:
                 if not db.is_suppressed(who):
                     db.suppress(who, "opt-out reply")
                     db.log("opt_out", who, subject[:120])
@@ -497,4 +575,5 @@ def scan_inbox(settings, db, days: int = 30, limit: int = 500,
             conn.logout()
         except Exception:
             pass
+    send_forwards(settings, db, to_forward, result)
     return result
