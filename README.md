@@ -102,7 +102,8 @@ describes YC rather than the cities. GitHub org search is keyed on a
 self-reported location, so it reaches companies outside that pipeline and gives
 every target city comparable depth. The tradeoff is metadata: a YC record
 carries a batch and a team size, a GitHub org carries neither, so the age filter
-falls back to the org's creation date and the headcount filter cannot run.
+falls back to the org's creation date and the headcount filter cannot run. An org
+already looked up is skipped for 90 days, so each night's calls go to new ones.
 Companies are tagged with the source they came from and stay distinguishable.
 
 VC portfolio pages carry even less: a link and sometimes a name. Each night

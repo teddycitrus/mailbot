@@ -232,7 +232,7 @@ def discover(fetcher: Fetcher, settings, db, limit: int = 15,
         # Snapshot before the dedupe skip: growth is only measurable if we keep
         # logging companies we already know about.
         db.record_snapshot(domain, record.get("team_size"))
-        if db.company_exists(domain):
+        if db.company_exists(domain, record.get("url") or ""):
             stats.already_known += 1
             continue
         found.append(Company(

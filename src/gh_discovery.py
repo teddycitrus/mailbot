@@ -15,7 +15,10 @@ they stay distinguishable from the properly filtered YC set.
 Cost model. The search endpoint returns logins only, so learning a company's
 website costs one profile call each. The search query therefore does as much
 filtering as it can server side, and `discover` stops at the first `limit` new
-companies rather than walking the whole result set.
+companies rather than walking the whole result set. An org already looked up is
+never looked up again for ORG_RECHECK_DAYS: the search returns the same orgs in
+much the same order every night, so without that memory the whole call budget
+goes on known ones and discovery stalls.
 """
 
 from __future__ import annotations
@@ -63,9 +66,15 @@ ACADEMIC_DOMAINS = {
 }
 
 
+PER_PAGE = 100
+# GitHub search serves the first 1,000 results of a query and no more.
+MAX_PAGES = 10
+
+
 @dataclass
 class OrgStats:
     searched: int = 0
+    skipped: int = 0
     scanned: int = 0
     looked_up: int = 0
     already_known: int = 0
@@ -157,7 +166,7 @@ def to_company(profile: dict, location: str) -> Company | None:
 
 
 def discover(client, settings, db, limit: int = 40,
-             max_pages: int = 3, today: date | None = None
+             max_pages: int = MAX_PAGES, today: date | None = None
              ) -> tuple[list[Company], OrgStats]:
     """Up to `limit` qualifying orgs across the configured locations.
 
@@ -195,13 +204,15 @@ def discover(client, settings, db, limit: int = 40,
                     pages[alias] += 1
                     items = client.search_orgs(
                         build_query(alias, settings.max_company_age_years, today),
-                        per_page=100, page=pages[alias],
+                        per_page=PER_PAGE, page=pages[alias],
                     )
                     stats.searched += 1
                     progressed = True
                     if not items:
                         drained.add(alias)
                         break
+                    if len(items) < PER_PAGE:
+                        drained.add(alias)
                     buffers[alias] = items
 
                 item = buffers[alias].pop(0)
@@ -210,17 +221,27 @@ def discover(client, settings, db, limit: int = 40,
                 if not login or login in seen_logins:
                     continue
                 seen_logins.add(login)
-                stats.scanned += 1
+                if db.org_checked(login):
+                    stats.skipped += 1
+                    continue
 
                 profile = client.get_user(login)
+                if not profile:
+                    # A failed call says nothing about the org. Ask again
+                    # next run rather than recording it as a dead end.
+                    continue
+                stats.scanned += 1
                 stats.looked_up += 1
                 company = to_company(profile, location)
                 if company is None:
                     stats.rejected += 1
+                    db.mark_org_checked(login)
                     continue
                 if company.domain in seen_domains or db.company_exists(company.domain):
                     stats.already_known += 1
+                    db.mark_org_checked(login)
                     continue
+                # Not marked here: once stored, its companies row is the record.
                 seen_domains.add(company.domain)
                 found.append(company)
                 stats.added += 1

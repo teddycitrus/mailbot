@@ -26,6 +26,9 @@ from .verifier import is_personal_mailbox, sendable_address_class
 # verified hello@ tie with a founder's own address and fill half of each day.
 NAMED_FIRST = "(COALESCE(c.first_name, '') <> '') DESC"
 
+# An org with no website today may add one, so a dead end is not permanent.
+ORG_RECHECK_DAYS = 90
+
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
@@ -135,6 +138,13 @@ CREATE TABLE IF NOT EXISTS domain_patterns (
     evidence   INTEGER DEFAULT 1,
     source     TEXT DEFAULT '',
     updated_at TEXT NOT NULL
+);
+
+-- GitHub orgs whose profile was read and led to no new company, so the next
+-- run spends its calls on orgs it has not seen. See gh_discovery.discover.
+CREATE TABLE IF NOT EXISTS github_orgs (
+    login      TEXT PRIMARY KEY,
+    checked_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS company_snapshots (
@@ -283,10 +293,31 @@ class Database:
         self.conn.commit()
         return int(cur.lastrowid)
 
-    def company_exists(self, domain: str) -> bool:
+    def company_exists(self, domain: str, yc_url: str = "") -> bool:
+        """Same identity rule as `upsert_company`: domain, then YC page."""
         return self.conn.execute(
-            "SELECT 1 FROM companies WHERE domain = ?", (domain.lower(),)
+            "SELECT 1 FROM companies WHERE domain = ? OR (? <> '' AND yc_url = ?)",
+            (domain.lower(), yc_url, yc_url)
         ).fetchone() is not None
+
+    def org_checked(self, login: str) -> bool:
+        """True when a GitHub org is not worth a profile call: it is already
+        a company, or a recent look at it led nowhere."""
+        since = (datetime.now(timezone.utc)
+                 - timedelta(days=ORG_RECHECK_DAYS)).isoformat(timespec="seconds")
+        return self.conn.execute(
+            """SELECT 1 FROM companies WHERE github_org = ? COLLATE NOCASE
+               UNION ALL
+               SELECT 1 FROM github_orgs WHERE login = ? AND checked_at >= ?
+               LIMIT 1""",
+            (login, login.lower(), since)
+        ).fetchone() is not None
+
+    def mark_org_checked(self, login: str) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO github_orgs (login, checked_at) VALUES (?, ?)",
+            (login.lower(), _now()))
+        self.conn.commit()
 
     def set_company_status(self, company_id: int, status: str, reason: str = "") -> None:
         self.conn.execute(

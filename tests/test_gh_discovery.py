@@ -7,10 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from src.database import Database
 from src.gh_discovery import (
     aliases_for, build_query, discover, domain_of, ordered_queries, to_company,
     usable_domain,
 )
+from src.models import Company
 
 SETTINGS = SimpleNamespace(
     target_locations=("san francisco", "new york", "toronto"),
@@ -107,11 +109,18 @@ class FakeClient:
 
 
 class FakeDB:
-    def __init__(self, known=()):
+    def __init__(self, known=(), checked=()):
         self.known = set(known)
+        self.checked = set(checked)
 
     def company_exists(self, domain):
         return domain in self.known
+
+    def org_checked(self, login):
+        return login in self.checked
+
+    def mark_org_checked(self, login):
+        self.checked.add(login)
 
 
 def _pages_for(city_logins: dict[str, list[str]]):
@@ -149,6 +158,69 @@ def test_discover_stops_when_the_api_budget_is_gone():
     found, _ = discover(client, SETTINGS, FakeDB(), limit=5,
                         max_pages=1, today=date(2026, 9, 9))
     assert found == []
+
+
+def test_an_org_checked_before_costs_no_profile_call():
+    """The search returns the same orgs nightly. Looking each one up again
+    spent all 800 calls on known orgs and intake fell to one company a night."""
+    client = FakeClient(_pages_for({"Toronto": ["to1", "to2", "to3"]}))
+    looked_up = []
+    real = client.get_user
+    client.get_user = lambda login: looked_up.append(login) or real(login)
+    db = FakeDB(known={"to2.com"}, checked={"to1"})
+    found, stats = discover(client, SETTINGS, db, limit=5, today=date(2026, 9, 9))
+    assert looked_up == ["to2", "to3"]
+    assert [c.github_org for c in found] == ["to3"]
+    assert stats.skipped == 1
+    # The known one is remembered; the new one is left to its companies row.
+    assert db.checked == {"to1", "to2"}
+
+
+def test_a_failed_lookup_is_not_remembered_as_a_dead_end():
+    client = FakeClient(_pages_for({"Toronto": ["to1"]}))
+    client.get_user = lambda login: {}
+    db = FakeDB()
+    found, stats = discover(client, SETTINGS, db, limit=5, today=date(2026, 9, 9))
+    assert found == [] and db.checked == set()
+    assert stats.rejected == 0
+
+
+def test_discover_reads_past_the_third_page():
+    query = build_query("Toronto", 5, today=date(2026, 9, 9))
+    pages = {(query, p): [{"login": f"p{p}n{i}"} for i in range(100)]
+             for p in range(1, 5)}
+    pages[(query, 5)] = [{"login": "last"}]
+    db = FakeDB(checked={f"p{p}n{i}" for p in range(1, 5) for i in range(100)})
+    client = FakeClient(pages)
+    found, _ = discover(client, SETTINGS, db, limit=5, today=date(2026, 9, 9))
+    assert [c.github_org for c in found] == ["last"]
+    # A short page is the last one, so no sixth search is spent on it.
+    assert client.searches.count(query) == 5
+
+
+def test_org_memory_covers_stored_companies_and_expires(tmp_path):
+    db = Database(tmp_path / "t.db")
+    db.upsert_company(Company(name="Acme", domain="acme.ai", github_org="AcmeHQ",
+                              source="github"))
+    assert db.org_checked("acmehq")
+    assert not db.org_checked("nosite")
+    db.mark_org_checked("NoSite")
+    assert db.org_checked("nosite")
+    db.conn.execute("UPDATE github_orgs SET checked_at = '2020-01-01T00:00:00+00:00'")
+    assert not db.org_checked("nosite")
+    db.close()
+
+
+def test_a_renamed_yc_company_counts_as_known(tmp_path):
+    """upsert_company matched it on the YC page and inserted nothing, while
+    discovery reported it as added again every night."""
+    db = Database(tmp_path / "t.db")
+    url = "https://www.ycombinator.com/companies/chert"
+    db.upsert_company(Company(name="Chert", domain="trychert.com", yc_url=url))
+    assert db.company_exists("chert.dev", url)
+    assert not db.company_exists("chert.dev")
+    assert not db.company_exists("other.dev", "")
+    db.close()
 
 
 def test_query_order_asks_every_city_before_any_second_spelling():

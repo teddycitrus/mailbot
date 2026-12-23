@@ -72,7 +72,11 @@ class GitHubClient:
         self.exhausted = False
 
     def _get(self, path: str):
-        if self.exhausted or not self.budget.take():
+        if self.exhausted:
+            return None
+        if not self.budget.take():
+            # Say so, or a caller reads every later None as a real answer.
+            self.exhausted = True
             return None
         self.limiter.acquire()
         headers = {

@@ -141,7 +141,7 @@ class Pipeline:
             self.db.upsert_company(company)
         print(f"gh: {stats.added} added of {stats.scanned} orgs scanned "
               f"({stats.already_known} already known, {stats.rejected} no usable "
-              f"domain, {self.github.budget})")
+              f"domain, {stats.skipped} checked before, {self.github.budget})")
         if found:
             _print_table(
                 [(c.name, c.domain, c.location[:20], c.github_org,

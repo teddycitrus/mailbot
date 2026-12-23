@@ -141,6 +141,14 @@ def test_budget_stops_further_calls():
     assert client.harvest("x", "x.com").emails == {}
 
 
+def test_a_spent_budget_marks_the_client_exhausted():
+    """Discovery loops until `exhausted`; without this it read a hundred
+    unanswered lookups as orgs with no website."""
+    client = GitHubClient(max_calls=0)
+    assert client._get("/anything") is None
+    assert client.exhausted
+
+
 def test_rate_limited_client_stops_asking():
     client = FakeClient({})
     client.exhausted = True
