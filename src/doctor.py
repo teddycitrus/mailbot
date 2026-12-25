@@ -317,18 +317,22 @@ def _intake(settings, db, today: str) -> Check:
     it slowly. Measured against DAILY_SEND_LIMIT: under one day's sends in a
     week is a failure, under three days' a warning.
     """
-    start = (date.fromisoformat(today) - timedelta(days=7)).isoformat()
+    # Timestamps are UTC, so the evening build is stamped with the next day.
+    # Ending the window at `today` left last night's build out of every
+    # morning check, so it runs to now: seven builds, the latest included.
+    start = (date.fromisoformat(today) - timedelta(days=6)).isoformat()
     rows = db.conn.execute(
         """SELECT email, verify_status, provenance FROM contacts
-           WHERE created_at >= ? AND created_at < ? AND TRIM(first_name) <> ''""",
-        (start, today)).fetchall()
+           WHERE created_at >= ? AND TRIM(first_name) <> ''""",
+        (start,)).fetchall()
     n = sum(1 for r in rows
             if sendable_address_class(r["email"], r["verify_status"], r["provenance"]))
     limit = settings.daily_send_limit
     detail = f"{n} sendable people added in the last 7 days"
     if n < limit:
         return Check("intake", FAIL, f"{detail}, under one day's limit of {limit}; "
-                     "a source or parser may have stopped yielding (see the build log)")
+                     "the company lists are used up or a parser stopped "
+                     "yielding (the build log shows which)")
     if n < 3 * limit:
         return Check("intake", WARN, f"{detail}, under three days' sends")
     return Check("intake", OK, detail)

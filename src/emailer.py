@@ -1,8 +1,9 @@
 """Template rendering, message construction, delivery and bounce handling.
 
-Two backends, one message builder. Every outgoing message carries List-
-Unsubscribe headers and a plain-text body, because a job-search email that
-looks like marketing gets filtered like marketing.
+Two backends, one message builder. Every outgoing message has a plain-text
+body and says in its own words how to stop it. The List-Unsubscribe header is
+off unless UNSUBSCRIBE_HEADER asks for it: mail clients show a mailing-list
+banner for it, which is no way to introduce a personal email.
 
 The send window matters as much as the content: sending is refused outside the
 configured local hours so a scheduled run that fires late does not deliver at
@@ -116,6 +117,25 @@ def with_resume_link(body: str, url: str) -> str:
     if not url or has_resume_link(body, url):
         return body
     return body.rstrip("\n") + f"\n{resume_link_line(url)}\n"
+
+
+def with_opt_out(body: str, line: str) -> str:
+    """End the body with the opt-out sentence, once.
+
+    Added when the message is built, not only in the template, so a draft
+    queued before the line existed carries it too.
+    """
+    line = (line or "").strip()
+    if not line or line in body:
+        return body
+    return body.rstrip("\n") + f"\n\n{line}\n"
+
+
+def unsubscribe_header(settings) -> str:
+    """The List-Unsubscribe address, or "" when the header is off."""
+    if not getattr(settings, "unsubscribe_header", False):
+        return ""
+    return settings.unsubscribe_mailto
 
 
 # "Re: " repeated any number of times, as a prefix. str.lstrip("Re: ") looks
@@ -406,8 +426,9 @@ def build_message(subject: str, body: str, to_email: str, to_name: str,
         msg["In-Reply-To"] = in_reply_to
         msg["References"] = in_reply_to
     if unsubscribe_mailto:
+        # No List-Unsubscribe-Post: RFC 8058 allows it only beside an HTTPS
+        # address, and there is no web endpoint here to give one.
         msg["List-Unsubscribe"] = f"<mailto:{unsubscribe_mailto}?subject=unsubscribe>"
-        msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
     msg["Auto-Submitted"] = "no"
     # Plain text is the body every client can read; the HTML alternative keeps
     # the links in the signature clickable.
@@ -441,27 +462,26 @@ def message_for_draft(settings, draft) -> tuple[EmailMessage, str]:
     """
     attachments = [a for a in (draft["attachments"] or "").split("|") if a]
     to_name = " ".join(p for p in (draft["first_name"], draft["last_name"]) if p)
+    header = unsubscribe_header(settings)
+    line = getattr(settings, "opt_out_line", "")
+    linked = with_opt_out(with_resume_link(draft["body"], settings.resume_link), line)
     if attachments and settings.resume_link:
         return build_message(
-            draft["subject"], with_resume_link(draft["body"], settings.resume_link),
-            draft["email"], to_name,
-            settings.from_email, settings.from_name, settings.reply_to,
-            settings.unsubscribe_mailto,
+            draft["subject"], linked, draft["email"], to_name,
+            settings.from_email, settings.from_name, settings.reply_to, header,
         ), ""
     try:
         return build_message(
-            draft["subject"], draft["body"], draft["email"], to_name,
-            settings.from_email, settings.from_name, settings.reply_to,
-            settings.unsubscribe_mailto, attachments,
+            draft["subject"], with_opt_out(draft["body"], line), draft["email"], to_name,
+            settings.from_email, settings.from_name, settings.reply_to, header,
+            attachments,
         ), ""
     except FileNotFoundError as exc:
         if not settings.resume_link:
             raise
         return build_message(
-            draft["subject"], with_resume_link(draft["body"], settings.resume_link),
-            draft["email"], to_name,
-            settings.from_email, settings.from_name, settings.reply_to,
-            settings.unsubscribe_mailto,
+            draft["subject"], linked, draft["email"], to_name,
+            settings.from_email, settings.from_name, settings.reply_to, header,
         ), str(exc)
 
 

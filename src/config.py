@@ -65,6 +65,10 @@ def _bool(name: str, default: bool) -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
+# Worded so that no pattern in inbox.py reads it as a refusal when a reply
+# quotes it.
+OPT_OUT_LINE = "ps. if this isn't for you, just say so and i won't write again."
+
 _LANE_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,15}$")
 # What makes a lane a separate account. A lane file without these would send
 # from the main account under another lane's brakes, or read the main inbox
@@ -270,6 +274,12 @@ class Settings:
     # YC industries or sub-industries to keep, e.g. "B2B" or "Developer
     # Tools". Matched exactly, ignoring case; empty keeps every industry.
     yc_industries: tuple[str, ...] = ()
+    # Last line of every email, and the way out it promises. Empty leaves it
+    # off; keep it on unless UNSUBSCRIBE_HEADER is set.
+    opt_out_line: str = OPT_OUT_LINE
+    # Add a List-Unsubscribe header. Mail clients answer it with a mailing
+    # list banner, so it is off for personal mail.
+    unsubscribe_header: bool = False
 
     @property
     def operator_email(self) -> str:
@@ -374,6 +384,8 @@ class Settings:
             send_tick_minutes=max(1, _int("SEND_TICK_MINUTES", 15)),
             followup_share_pct=min(100, max(0, _int("FOLLOWUP_SHARE_PCT", 33))),
             volume_guesses=_bool("VOLUME_GUESSES", False),
+            opt_out_line=os.getenv("OPT_OUT_LINE", OPT_OUT_LINE).strip(),
+            unsubscribe_header=_bool("UNSUBSCRIBE_HEADER", False),
             guess_max_bounce_pct=max(0, _int("GUESS_MAX_BOUNCE_PCT", 6)),
             guess_retry_after_days=max(0, _int("GUESS_RETRY_AFTER_DAYS", 2)),
             yc_all_tags=_bool("YC_ALL_TAGS", False),

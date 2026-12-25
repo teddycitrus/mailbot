@@ -7,6 +7,7 @@ against the sends log and the suppression list before any send is allowed.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -171,6 +172,11 @@ CREATE TABLE IF NOT EXISTS events (
     created_at TEXT NOT NULL
 );
 """
+
+
+def _domain_stem(domain: str) -> str:
+    """The company's own word in a domain: acme for acme.ai and mail.acme.co.uk."""
+    return max(domain.split(".")[:-1], key=len, default="")
 
 
 def _now() -> str:
@@ -1128,6 +1134,27 @@ class Database:
                ORDER BY s.id DESC LIMIT 1""",
             (domain.lower(),),
         ).fetchone()
+
+    def last_contacted_alias(self, address: str) -> Optional[sqlite3.Row]:
+        """The person we wrote to at another domain of the same company.
+
+        ben@acme.ai unsubscribing from the mail ben@acme.com got: same name
+        before the @, same company name in the domain.
+        """
+        local, _, domain = address.lower().partition("@")
+        stem = _domain_stem(domain)
+        if not local or not stem:
+            return None
+        rows = self.conn.execute(
+            """SELECT c.* FROM sends s JOIN contacts c ON c.id = s.contact_id
+               WHERE s.status = 'sent' AND lower(c.email) LIKE ? ESCAPE '\\'
+               ORDER BY s.id DESC""",
+            (re.sub(r"([%_\\])", r"\\\1", local) + "@%",),
+        )
+        for row in rows:
+            if _domain_stem(row["email"].lower().partition("@")[2]) == stem:
+                return row
+        return None
 
     # ---------- domain cache ----------
 

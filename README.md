@@ -401,6 +401,8 @@ are never committed or bundled.
 | Key | Default | Notes |
 | --- | --- | --- |
 | `FROM_NAME`, `FROM_EMAIL` | none | Your identity. Reply-to and unsubscribe derive from these |
+| `OPT_OUT_LINE` | a one-line ps | Last line of every email, telling people how to stop it |
+| `UNSUBSCRIBE_HEADER` | `false` | Adds a `List-Unsubscribe` header, which makes mail clients show a mailing-list banner |
 | `SMTP_PASS`, `IMAP_PASS` | none | App password, not your account password |
 | `DAILY_SEND_LIMIT` | `10` | A personal address should stay well under this kind of volume |
 | `SEND_WINDOW_START`, `SEND_WINDOW_END` | `08:30`, `10:00` | Local to each recipient |
@@ -559,7 +561,7 @@ happens to own the `.com` is worse than missing a company.
 - [x] Per-domain address pattern learning
 - [x] Recipient-local send windows
 - [x] Reply, bounce and opt-out handling
-- [x] Drafted answers to replies, left for you to send
+- [x] Drafted answers to replies, left for you to send, with a hole to fill when they asked something
 - [x] Setup and progress console
 - [x] Packaged Windows build
 - [ ] macOS and Linux builds

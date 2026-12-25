@@ -11,8 +11,11 @@ The subtlety worth knowing: our own outgoing text contains the word
 "unsubscribe", so a reply that quotes the original would match an opt-out
 pattern on our own words. Quoted text is stripped before matching.
 
-Every human reply also gets an answer drafted from the reply template and
-saved to the Drafts folder over IMAP. Drafts only: nothing here sends mail.
+Every human reply also gets an answer drafted and saved to the Drafts folder
+over IMAP. Drafts only: nothing here sends mail. The reply template thanks
+someone who said no, so only a plain no or "not now" gets it. A reply that asks
+something, or that is neither, gets a draft with a hole in it for the answer.
+Someone who asked us to stop gets nothing at all.
 
 Gmail sometimes files a real reply as spam, where nobody reads it and the
 follow-up goes out anyway. So once a day the Spam folder gets the same pass,
@@ -92,6 +95,7 @@ AUTO_REPLY_SUBJECT = re.compile(
 # "we'll have to pass this time, but stay in touch" is a no.
 DECLINED = re.compile(
     r"(?i)\b(pass (?:on (?:this|it)|this time|for now)|(?:we'?ll|we will|have to|going to) pass|"
+    r"\A(?:no|nope|nah|pass)[ \t]*[.!]*[ \t]*(?:\n|\Z)|"
     r"sadly,? no\b|no,? thanks?\b|no thank you|don'?t do this|not (?:a|the right) (?:good )?fit|"
     r"won'?t be (?:moving forward|able to)|decided not to|not something we)")
 NOT_NOW = re.compile(
@@ -107,12 +111,25 @@ NOT_NOW = re.compile(
 
 def rerun_verdict(body: str) -> str:
     """"declined", "not now", or "" when the reply is neither."""
-    text = strip_quoted(body)
+    text = strip_quoted(body).strip()
     if DECLINED.search(text):
         return "declined"
     if NOT_NOW.search(text):
         return "not now"
     return ""
+
+
+LINK = re.compile(r"(?i)https?://\S+")
+
+
+def needs_answer(body: str) -> bool:
+    """Would thanking them and moving on be the wrong answer?
+
+    True for anything with a question in it, even beside a "too early for us",
+    and for anything that is neither a no nor a not-now.
+    """
+    text = LINK.sub("", strip_quoted(body))
+    return "?" in text or not rerun_verdict(body)
 
 
 def record_rerun_verdict(db, who: str, message) -> str:
@@ -183,7 +200,12 @@ def _colleague_refusal(db, sender: str, message):
         return None
     if not is_refusal(message):
         return None
-    return db.last_contacted_at_domain(domain)
+    return db.last_contacted_at_domain(domain) or db.last_contacted_alias(sender)
+
+
+def is_unsubscribe_click(message) -> bool:
+    """The mail a client sends for the List-Unsubscribe link: that one word."""
+    return header_text(message.get("Subject", "")).strip().lower() == "unsubscribe"
 
 
 def plain_body(message) -> str:
@@ -318,6 +340,14 @@ def load_reply_template(path: Path) -> Optional[Template]:
         print(f"inbox: reply drafts off, {exc}")
         return None
     return template
+
+
+def open_reply_template(template: Template, settings) -> Template:
+    """The draft for a reply that needs a real answer: a greeting, a hole, a name."""
+    name = (settings.from_name or "").split()
+    return Template(subject=template.subject, body=(
+        "hi {first_name},\n\n[WRITE YOUR ANSWER HERE]\n\nbest,\n\n"
+        + (name[0].lower() if name else "")))
 
 
 def build_reply_draft(template: Template, settings, incoming, first_name: str,
@@ -589,6 +619,14 @@ def scan_inbox(settings, db, days: int = 30, limit: int = 500,
                     # lists, and never a free-mail host anyone can write from.
                     row = _colleague_refusal(db, sender, message)
                     if row is None:
+                        # An unsubscribe we cannot place still counts: block
+                        # the address and say so, since whoever was mailed
+                        # may be under another one.
+                        if is_unsubscribe_click(message) and not db.is_suppressed(sender):
+                            db.suppress(sender, "opt-out reply")
+                            db.log("opt_out_unmatched", sender, subject[:120])
+                            print(f"inbox: {sender} unsubscribed but was never mailed "
+                                  "at that address; suppress the one they were mailed at")
                         continue
                     if not db.is_suppressed(sender):
                         db.suppress(sender, "opt-out reply")
@@ -628,14 +666,16 @@ def scan_inbox(settings, db, days: int = 30, limit: int = 500,
             # Checked under both addresses: chat@ answering the note sent to
             # gina@ is logged as chat@, so checking only gina@ redrafted it
             # on every scan.
-            if (reply_template is None or who in drafted or sender in drafted
-                    or is_auto_reply(message)):
+            if (reply_template is None or refusal or who in drafted
+                    or sender in drafted or is_auto_reply(message)):
                 continue
             company = (db.get_company(row["company_id"])
                        if row is not None and row["company_id"] else None)
             company_name = company["name"] if company is not None else ""
             draft = build_reply_draft(
-                reply_template, settings, message,
+                open_reply_template(reply_template, settings)
+                if needs_answer(plain_body(message)) else reply_template,
+                settings, message,
                 reply_first_name(row["first_name"] if row is not None else "",
                                  message.get("From", ""),
                                  same_person=sender == who.lower(),

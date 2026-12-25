@@ -20,7 +20,7 @@ from .config import Settings
 from .database import Database
 from .emailer import (
     WindowState, draft_defect, message_for_draft, resume_link_line,
-    strip_re_prefix, with_resume_link,
+    strip_re_prefix, unsubscribe_header, with_opt_out, with_resume_link,
     build_message, in_send_window, load_template, local_date,
     make_backend, pace_delay, unedited_markers,
     validate_template, window_state,
@@ -954,11 +954,12 @@ class Pipeline:
                     })
                     if not attachments:
                         body = with_resume_link(body, settings.resume_link)
+                    body = with_opt_out(body, getattr(settings, "opt_out_line", ""))
                     message = build_message(
                         subject, body, row["email"],
                         " ".join(p for p in (row["first_name"], row["last_name"]) if p),
                         settings.from_email, settings.from_name, settings.reply_to,
-                        settings.unsubscribe_mailto, attachments,
+                        unsubscribe_header(settings), attachments,
                         in_reply_to=row["first_message_id"] or "",
                     )
                     if settings.dry_run:

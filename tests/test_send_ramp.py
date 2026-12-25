@@ -429,3 +429,11 @@ def test_only_the_last_seven_days_count(tmp_path):
     db = Database(tmp_path / "h.db")
     _intake_rows(db, 200, "2026-10-20")
     assert _intake(settings(), db, "2026-11-03").state == FAIL
+
+
+def test_last_nights_build_counts_this_morning(tmp_path):
+    """The 19:30 Toronto build is stamped 00:30 UTC the next day, and the
+    morning check stopped at the start of that day."""
+    db = Database(tmp_path / "h.db")
+    _intake_rows(db, 80, "2026-11-03")
+    assert _intake(settings(), db, "2026-11-03").state == OK

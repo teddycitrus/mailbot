@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, time as dtime
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -10,8 +11,8 @@ import pytest
 from src.emailer import (
     greeting_name, strip_re_prefix,
     Template, build_message, extract_bounced_addresses, in_send_window,
-    is_hard_bounce, load_template, pace_delay, parse_template, unedited_markers,
-    validate_template,
+    is_hard_bounce, load_template, message_for_draft, pace_delay, parse_template,
+    unedited_markers, validate_template, with_opt_out,
 )
 
 TZ = "America/Toronto"
@@ -165,6 +166,7 @@ def test_message_carries_unsubscribe_and_identity():
     assert msg["To"] == "Stefan Ax <stefan@acme.ai>"
     assert msg["From"] == "Jane Doe <jane@example.com>"
     assert "mailto:jane@example.com" in msg["List-Unsubscribe"]
+    assert msg["List-Unsubscribe-Post"] is None, "one-click needs an HTTPS address"
     assert msg["Message-ID"].endswith("example.com>")
     assert msg.get_body(preferencelist=("plain",)).get_content().strip() == "Body"
 
@@ -444,3 +446,34 @@ def test_a_placeholder_in_any_subject_is_validated():
     template = parse_template("Subject: ok\nSubject: {nonsense}\n\nHi\n")
     with pytest.raises(ValueError, match="nonsense"):
         validate_template(template)
+
+
+# ------------------------------------------------------- the way out
+
+def _way_out(**over):
+    settings = SimpleNamespace(
+        resume_link="https://x.test/cv", from_email="jane@example.com",
+        from_name="Jane Doe", reply_to="", unsubscribe_mailto="jane@example.com",
+        opt_out_line="ps. say so and i stop.", unsubscribe_header=False)
+    vars(settings).update(over)
+    draft = {"subject": "Hi", "body": "Body\n[my resume](https://x.test/cv)\n",
+             "email": "stefan@acme.ai", "first_name": "Stefan", "last_name": "Ax",
+             "attachments": ""}
+    return message_for_draft(settings, draft)[0]
+
+
+def test_a_queued_draft_goes_out_with_the_line_and_no_list_header():
+    msg = _way_out()
+    assert msg["List-Unsubscribe"] is None
+    text = msg.get_body(("plain",)).get_content().rstrip()
+    assert text.endswith("ps. say so and i stop.") and text.count("ps. ") == 1
+
+
+def test_the_list_header_can_be_turned_back_on():
+    assert "mailto:jane@example.com" in _way_out(unsubscribe_header=True)["List-Unsubscribe"]
+
+
+def test_the_opt_out_line_is_added_once():
+    once = with_opt_out("Body\n", "ps. stop")
+    assert with_opt_out(once, "ps. stop") == once == "Body\n\nps. stop\n"
+    assert with_opt_out("Body\n", "") == "Body\n"
