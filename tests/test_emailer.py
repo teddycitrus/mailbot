@@ -477,3 +477,18 @@ def test_the_opt_out_line_is_added_once():
     once = with_opt_out("Body\n", "ps. stop")
     assert with_opt_out(once, "ps. stop") == once == "Body\n\nps. stop\n"
     assert with_opt_out("Body\n", "") == "Body\n"
+
+
+def test_headers_are_the_ones_a_mail_client_writes():
+    from src.emailer import build_message
+    msg = build_message("hi", "hello", "ana@acme.test", "Ana", "me@x.test", "Me",
+                        "Me@x.test", "", [])
+    assert set(msg.keys()) == {"Subject", "From", "To", "Date", "Message-ID",
+                               "MIME-Version", "Content-Type"}
+
+
+def test_reply_to_is_kept_when_answers_go_to_another_account():
+    from src.emailer import build_message
+    msg = build_message("hi", "hello", "ana@acme.test", "Ana", "alt@x.test", "Me",
+                        "main@x.test", "", [])
+    assert msg["Reply-To"] == "main@x.test"

@@ -418,7 +418,9 @@ def build_message(subject: str, body: str, to_email: str, to_name: str,
     msg["To"] = f"{to_name} <{to_email}>" if to_name else to_email
     msg["Date"] = format_datetime(datetime.now().astimezone())
     msg["Message-ID"] = make_msgid(domain=from_email.split("@")[-1] or None)
-    if reply_to:
+    # Only when it differs. A normal mail client adds no Reply-To that repeats
+    # From, and no Auto-Submitted either: "no" means the same as leaving it out.
+    if reply_to and reply_to.lower() != from_email.lower():
         msg["Reply-To"] = reply_to
     if in_reply_to:
         # Threads the follow-up under the original so it reads as a bump
@@ -429,7 +431,6 @@ def build_message(subject: str, body: str, to_email: str, to_name: str,
         # No List-Unsubscribe-Post: RFC 8058 allows it only beside an HTTPS
         # address, and there is no web endpoint here to give one.
         msg["List-Unsubscribe"] = f"<mailto:{unsubscribe_mailto}?subject=unsubscribe>"
-    msg["Auto-Submitted"] = "no"
     # Plain text is the body every client can read; the HTML alternative keeps
     # the links in the signature clickable.
     msg.set_content(md_to_plain(body))
