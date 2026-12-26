@@ -212,6 +212,8 @@ def test_an_unreadable_yc_page_is_not_a_page_without_jobs():
     ("Platform Engineer Intern / Co-op", "platform engineer intern"),
     ("Computer Vision / Applied AI Intern", "computer vision/applied ai intern"),
     ("Thermal Engineering Intern", ""),
+    ("BIM & VDC AI Automation Intern", ""),
+    ("Clear Outcomes and Data Science Intern", ""),
     ("Summer 2027 Intern (Any Team)", ""),
     ("Intern", ""),
     ("Founding Engineer", ""),

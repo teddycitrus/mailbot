@@ -170,6 +170,9 @@ def clean_role(title: str) -> str:
         return ""
     if not INTERN.search(text) or not coding_role(text):
         return ""
+    # "BIM & VDC AI Automation Intern": two jobs in one title read as pasted.
+    if re.search(r"&|\band\b", text):
+        return ""
     return "" if text.startswith(("intern", "co-op")) else text
 
 
