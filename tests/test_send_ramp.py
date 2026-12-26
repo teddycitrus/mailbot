@@ -274,7 +274,7 @@ def test_a_bounce_from_a_still_eligible_class_holds(db):
     bounce predicts more and must keep the brake on."""
     _sent(db, "a@x.com", "2026-09-08", verify="verified", provenance="guess")
     _sent(db, "b@y.com", "2026-09-08", verify="catchall",
-          provenance="house_pattern")
+          provenance="git_commit")
     for name in ("c", "d"):
         _sent(db, f"{name}@x.com", "2026-09-08")
     _bounce(db, "a@x.com")

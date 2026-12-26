@@ -267,7 +267,7 @@ def test_refused_followups_at_the_head_do_not_starve_the_rest(
     dead = [due_row(f"team{i}@old.ai") for i in range(60)]
     bot.db.due = dead + [due_row("sam@live.ai")]
     bot.db.refused = {r["email"] for r in dead}
-    bot.followup(limit=1)
+    bot.followup(limit=1, ignore_window=True)
     out = capsys.readouterr().out
     assert "FOLLOWUP (dry run) to sam@live.ai" in out
     assert "followup: skipped 60 shared or blocked inbox" in out

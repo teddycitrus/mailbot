@@ -33,6 +33,9 @@ Write-Mailbot hn --limit 60 --months 3
 # accelerator, which is the only way Toronto gets meaningful volume. VC
 # portfolio pages add US and Canadian fund-backed companies.
 Write-Mailbot discover --limit 60
+# Companies that hire interns: the public list, then a batch of YC pages.
+Write-Mailbot interns  --limit 60
+Write-Mailbot yc-jobs  --limit 100
 Write-Mailbot gh       --limit 60
 Write-Mailbot vc       --limit 45
 # Parked catch-all companies back in for the volume lane's guesses; a no-op

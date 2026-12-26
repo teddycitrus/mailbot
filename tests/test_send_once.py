@@ -116,7 +116,7 @@ def test_a_followup_whose_record_failed_is_not_sent_again(tmp_path, monkeypatch)
     first = Backend(flaky)
     monkeypatch.setattr(pipeline_module, "make_backend", lambda s: first)
     try:
-        bot.followup(limit=1)
+        bot.followup(limit=1, ignore_window=True)
     except sqlite3.OperationalError:
         pass
     assert first.sent == ["ana@acme.test"]
@@ -124,7 +124,7 @@ def test_a_followup_whose_record_failed_is_not_sent_again(tmp_path, monkeypatch)
     flaky.broken = False
     second = Backend()
     monkeypatch.setattr(pipeline_module, "make_backend", lambda s: second)
-    bot.followup(limit=1)
+    bot.followup(limit=1, ignore_window=True)
     assert second.sent == [], "bumped the same person twice"
 
 

@@ -77,6 +77,10 @@ case "$job" in
     build)
         run hn --limit 60 --months 3
         run discover --limit 300
+        # Companies that hire interns: the public list, then a rotating batch
+        # of YC pages, so each is read again about every two weeks.
+        run interns --limit 60 --lookups 150
+        run yc-jobs --limit 200
         run gh --limit 60
         run vc --limit 150
         # Every parked catch-all company back in, for the volume lane's

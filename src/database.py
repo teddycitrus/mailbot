@@ -10,13 +10,16 @@ from __future__ import annotations
 import re
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Iterator, Optional
 
+from .intern_source import OPEN, PAST, QUOTE_DAYS, SEASON, STATES
+from .leadscore import score
 from .models import (
     BOUNCED, CATCHALL, Company, Contact, ENRICHED, GUESS_PROVENANCE, MAIN_LANE,
-    NO_CONTACTS, PENDING, PROV_GUESS_RETRY, QUEUED, REPLIED, SENT,
+    NO_CONTACTS, PENDING, PROV_GIT_COMMIT, PROV_GIT_UNMATCHED,
+    PROV_GUESS_RETRY, QUEUED, REPLIED, SENT,
     SKIP_CATCHALL_UNPROVABLE, SKIP_MX_UNRESOLVED,
     SKIP_PROBE_UNAVAILABLE, SUPPRESSED, VERIFIED, VOLUME_LANE, lane_deliverable,
     volume_tier,
@@ -53,6 +56,15 @@ CREATE TABLE IF NOT EXISTS companies (
     -- stage after discovery, and exempt from the size and age gates. See
     -- priority.py.
     priority      INTEGER DEFAULT 0,
+    -- Evidence that the company hires interns: see intern_source.py. checked
+    -- is the last day the post was seen, posted the day it went up.
+    intern_state   TEXT DEFAULT '',
+    intern_role    TEXT DEFAULT '',
+    intern_url     TEXT DEFAULT '',
+    intern_posted  TEXT DEFAULT '',
+    intern_checked TEXT DEFAULT '',
+    -- leadscore.score(), refreshed by rescore().
+    fit           REAL DEFAULT 0,
     source        TEXT DEFAULT 'yc',
     status        TEXT DEFAULT 'new',
     skip_reason   TEXT DEFAULT '',
@@ -145,6 +157,15 @@ CREATE TABLE IF NOT EXISTS domain_patterns (
 -- run spends its calls on orgs it has not seen. See gh_discovery.discover.
 CREATE TABLE IF NOT EXISTS github_orgs (
     login      TEXT PRIMARY KEY,
+    checked_at TEXT NOT NULL
+);
+
+-- Job boards already traced to a company's own domain, "" when the board named
+-- none. Each is looked up once. See intern_source.discover.
+CREATE TABLE IF NOT EXISTS job_boards (
+    board      TEXT PRIMARY KEY,
+    domain     TEXT NOT NULL DEFAULT '',
+    openings   INTEGER NOT NULL DEFAULT 0,
     checked_at TEXT NOT NULL
 );
 
@@ -249,6 +270,12 @@ class Database:
         for table, column, ddl in (
             ("companies", "github_org", "TEXT DEFAULT ''"),
             ("companies", "priority", "INTEGER DEFAULT 0"),
+            ("companies", "intern_state", "TEXT DEFAULT ''"),
+            ("companies", "intern_role", "TEXT DEFAULT ''"),
+            ("companies", "intern_url", "TEXT DEFAULT ''"),
+            ("companies", "intern_posted", "TEXT DEFAULT ''"),
+            ("companies", "intern_checked", "TEXT DEFAULT ''"),
+            ("companies", "fit", "REAL DEFAULT 0"),
             ("drafts", "gmail_message_id", "TEXT DEFAULT ''"),
             ("contacts", "provenance", "TEXT DEFAULT ''"),
             # Which sending account a message left from. Every send before
@@ -269,6 +296,12 @@ class Database:
                 )
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_sends_lane_date ON sends(lane, local_date)")
+        # Commit addresses stored before the two kinds were told apart. A role
+        # is only ever filled in from the company's own list of people.
+        self.conn.execute(
+            "UPDATE contacts SET provenance = ? "
+            "WHERE provenance = ? AND COALESCE(role, '') = ''",
+            (PROV_GIT_UNMATCHED, PROV_GIT_COMMIT))
         self.conn.commit()
 
     def upsert_company(self, c: Company) -> int:
@@ -297,7 +330,108 @@ class Database:
              c.status, c.skip_reason, _now()),
         )
         self.conn.commit()
+        if getattr(c, "intern", None):
+            self.record_intern_post(c.domain, c.intern)
         return int(cur.lastrowid)
+
+    def record_intern_post(self, domain: str, post, today: str = "") -> int:
+        """Store what a company's intern post says, seen today. 1 if stored.
+
+        A stronger state found elsewhere in the last two weeks stands, so a
+        stale YC post does not hide the open one on the job board.
+        """
+        today = today or date.today().isoformat()
+        row = self.conn.execute(
+            "SELECT id, intern_state, intern_url, intern_checked FROM companies "
+            "WHERE domain = ?", (domain,)).fetchone()
+        if row is None:
+            return 0
+        held = row["intern_state"] or ""
+        recent = (row["intern_checked"] or "") >= (
+            date.fromisoformat(today) - timedelta(days=QUOTE_DAYS)).isoformat()
+        if (held in STATES and recent and row["intern_url"] != post.url
+                and STATES.index(held) < STATES.index(post.state)):
+            return 0
+        self.conn.execute(
+            """UPDATE companies SET intern_state = ?, intern_role = ?,
+               intern_url = ?, intern_posted = ?, intern_checked = ?
+               WHERE id = ?""",
+            (post.state, post.role, post.url, post.posted, today, row["id"]))
+        self.conn.commit()
+        return 1
+
+    def intern_post_gone(self, company_id: int, source_prefix: str,
+                         today: str = "") -> None:
+        """The page that carried this company's intern post no longer does."""
+        self.conn.execute(
+            """UPDATE companies SET intern_state = ?, intern_checked = ?
+               WHERE id = ? AND intern_state IN (?, ?) AND intern_url LIKE ?""",
+            (PAST, today or date.today().isoformat(), company_id, SEASON, OPEN,
+             source_prefix + "%"))
+        self.conn.commit()
+
+    def board(self, host: str, token: str) -> tuple[str, int] | None:
+        """A job board's company domain and open jobs, the domain "" if it
+        named none. None if it has not been looked up, or if a look that
+        found nothing is old enough to repeat."""
+        row = self.conn.execute(
+            "SELECT domain, openings, checked_at FROM job_boards WHERE board = ?",
+            (f"{host}/{token}".lower(),)).fetchone()
+        if row is None:
+            return None
+        since = (datetime.now(timezone.utc)
+                 - timedelta(days=ORG_RECHECK_DAYS)).isoformat(timespec="seconds")
+        if not row["domain"] and row["checked_at"] < since:
+            return None
+        return row["domain"], int(row["openings"])
+
+    def remember_board(self, host: str, token: str, domain: str,
+                       openings: int = 0) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO job_boards (board, domain, openings, checked_at) "
+            "VALUES (?, ?, ?, ?)",
+            (f"{host}/{token}".lower(), domain, openings, _now()))
+        self.conn.commit()
+
+    def yc_job_pages(self, limit: int) -> list[sqlite3.Row]:
+        """YC companies whose job posts are due another look, oldest first."""
+        return self.conn.execute(
+            """SELECT co.*, (SELECT MAX(e.created_at) FROM events e
+                             WHERE e.kind = 'yc_jobs' AND e.ref = co.domain) seen
+               FROM companies co WHERE co.yc_url <> ''
+               ORDER BY seen IS NOT NULL, seen, co.id DESC LIMIT ?""",
+            (max(0, limit),)).fetchall()
+
+    def rescore(self) -> int:
+        """Refresh companies.fit from the facts on file. Returns rows changed."""
+        changed = [
+            (fit, row["id"]) for row in self.conn.execute(
+                "SELECT id, employees, batch, intern_state, fit FROM companies")
+            if (fit := score(row["employees"], row["batch"], row["intern_state"]))
+            != (row["fit"] or 0.0)]
+        self.conn.executemany("UPDATE companies SET fit = ? WHERE id = ?", changed)
+        self.conn.commit()
+        return len(changed)
+
+    def intern_leads(self, limit: int = 40) -> list[sqlite3.Row]:
+        """Companies with an intern role open now, best first, and how far
+        each has got: the person on file and the day they were last mailed."""
+        return self.conn.execute(
+            """SELECT co.*,
+                      (SELECT MAX(s.local_date) FROM sends s
+                       JOIN contacts c ON c.id = s.contact_id
+                       WHERE c.company_id = co.id AND s.status = 'sent') mailed,
+                      (SELECT c.status FROM contacts c WHERE c.company_id = co.id
+                       AND c.status IN ('replied', 'suppressed') LIMIT 1) closed,
+                      (SELECT TRIM(COALESCE(c.first_name, '') || ' ' ||
+                                   COALESCE(c.last_name, '')) || ' <' || c.email || '>'
+                       FROM contacts c WHERE c.company_id = co.id
+                         AND COALESCE(c.first_name, '') <> ''
+                         AND c.status NOT IN ('bounced', 'suppressed', 'skipped')
+                       ORDER BY c.confidence DESC, c.id LIMIT 1) person
+               FROM companies co WHERE co.intern_state IN (?, ?)
+               ORDER BY co.intern_state = ? DESC, co.fit DESC, co.intern_posted DESC
+               LIMIT ?""", (SEASON, OPEN, SEASON, limit)).fetchall()
 
     def company_exists(self, domain: str, yc_url: str = "") -> bool:
         """Same identity rule as `upsert_company`: domain, then YC page."""
@@ -335,7 +469,7 @@ class Database:
     def companies_by_status(self, status: str, limit: int = 100) -> list[sqlite3.Row]:
         return self.conn.execute(
             """SELECT * FROM companies WHERE status = ?
-               ORDER BY priority DESC, is_hiring DESC, id LIMIT ?""",
+               ORDER BY priority DESC, fit DESC, id LIMIT ?""",
             (status, limit),
         ).fetchall()
 
@@ -427,11 +561,13 @@ class Database:
     def contacts_by_status(self, status: str, limit: int = 100) -> list[sqlite3.Row]:
         return self.conn.execute(
             """SELECT c.*, co.name AS company_name, co.domain AS company_domain,
-                      co.one_liner, co.description, co.location, co.batch, co.website
+                      co.one_liner, co.description, co.location, co.batch, co.website,
+                      co.intern_state, co.intern_role, co.intern_checked
                FROM contacts c LEFT JOIN companies co ON co.id = c.company_id
                WHERE c.status = ?
                ORDER BY """ + NAMED_FIRST + """,
-                        COALESCE(co.priority, 0) DESC, c.confidence DESC, c.id
+                        COALESCE(co.priority, 0) DESC, COALESCE(co.fit, 0) DESC,
+                        c.confidence DESC, c.id
                LIMIT ?""",
             (status, limit),
         ).fetchall()
@@ -757,7 +893,8 @@ class Database:
                WHERE d.status = 'queued' AND c.status = ?
                  AND COALESCE(c.lane, '') IN ('', ?)
                ORDER BY """ + NAMED_FIRST + """,
-                        COALESCE(co.priority, 0) DESC, c.confidence DESC, d.id
+                        COALESCE(co.priority, 0) DESC, COALESCE(co.fit, 0) DESC,
+                        c.confidence DESC, d.id
                LIMIT ?""",
             (QUEUED, self.lane, -1 if limit is None else limit),
         ).fetchall()
@@ -801,7 +938,8 @@ class Database:
                  AND COALESCE(c.lane, '') = ''
                  AND COALESCE(d.gmail_message_id, '') = ''
                ORDER BY """ + NAMED_FIRST + """,
-                        COALESCE(co.priority, 0) DESC, c.confidence DESC, d.id
+                        COALESCE(co.priority, 0) DESC, COALESCE(co.fit, 0) DESC,
+                        c.confidence DESC, d.id
                LIMIT ?""",
             (QUEUED, limit),
         ).fetchall()
@@ -1274,7 +1412,7 @@ class Database:
         """Companies retired for one exact reason, most promising first."""
         return self.conn.execute(
             """SELECT * FROM companies WHERE status = ? AND skip_reason = ?
-               ORDER BY priority DESC, is_hiring DESC, id""",
+               ORDER BY priority DESC, fit DESC, id""",
             (NO_CONTACTS, reason),
         ).fetchall()
 

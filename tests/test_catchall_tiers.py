@@ -2,7 +2,7 @@
 
 A catch-all domain accepts any recipient, so the SMTP probe proves nothing
 and provenance is the only evidence. When mail starts bouncing, the weaker
-evidence goes first: inferred addresses (house pattern, commit history),
+evidence goes first: addresses read off commits,
 then catch-alls altogether. Verified mailboxes are never affected. All
 addresses here are synthetic.
 """
@@ -110,7 +110,7 @@ def bot(pool, pct):
 POOL = [
     draft("v@one.test", VERIFIED, "guess", 1),
     draft("p@two.test", CATCHALL, "founder_published", 2),
-    draft("h@three.test", CATCHALL, "house_pattern", 3),
+    draft("h@three.test", CATCHALL, "git_commit", 3),
     draft("g@four.test", CATCHALL, "git_commit", 4),
 ]
 

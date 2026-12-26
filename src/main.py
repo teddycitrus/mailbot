@@ -32,6 +32,7 @@ LOCK_EXEMPT = frozenset({
     "dashboard", "verify-build", "doctor", "stats", "subjects", "preview", "health",
     "bounce-report",
 })
+# leads is not here: it refreshes the scores before printing them.
 
 # What a second sending account may do. Finding, verifying, drafting and the
 # Drafts mirror all run on main, once, for both lanes: a lane running enrich
@@ -65,6 +66,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=30)
     p.add_argument("--pages", type=int, default=8,
                    help="portfolio pages to read this run, rotating through the list")
+    p = sub.add_parser("interns", help="find companies on the public internship list")
+    p.add_argument("--limit", type=int, default=60)
+    p.add_argument("--lookups", type=int, default=120,
+                   help="job boards to trace to a company site this run")
+    p = sub.add_parser("yc-jobs", help="re-read YC pages for open intern roles")
+    p.add_argument("--limit", type=int, default=200)
+    p = sub.add_parser("leads", help="list companies with an intern role open now")
+    p.add_argument("--limit", type=int, default=40)
     p = sub.add_parser("enrich", help="find a contact at each new company")
     p.add_argument("--limit", type=int, default=15)
     p = sub.add_parser(
@@ -250,6 +259,12 @@ def main(argv: list[str] | None = None) -> int:
             pipeline.discover_github(args.limit)
         elif args.command == "vc":
             pipeline.discover_vc(args.limit, args.pages)
+        elif args.command == "interns":
+            pipeline.discover_interns(args.limit, args.lookups)
+        elif args.command == "yc-jobs":
+            pipeline.yc_jobs(args.limit)
+        elif args.command == "leads":
+            pipeline.leads(args.limit)
         elif args.command == "priority":
             pipeline.priority(args.resolve, args.limit)
         elif args.command == "enrich":

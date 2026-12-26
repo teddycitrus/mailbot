@@ -85,11 +85,12 @@ the computer you run it on.
 
 ### How It Finds Addresses
 
-Six free sources, in the order they are tried:
+Seven free sources:
 
 | Source | What it gives | Cost |
 | --- | --- | --- |
 | Y Combinator OSS directory | Companies, location, headcount, batch, hiring flag | No key |
+| Public internship list and YC job posts | Companies with an intern role open now, or that took interns before | No key |
 | GitHub org search by city | Companies that never applied to an accelerator | Token |
 | US and Canadian VC portfolio pages | Fund-backed companies outside YC (`config/vc_portfolios.txt`) | No key |
 | Company website crawl | Any address the company publishes, and founder names from its team page | No key |
@@ -113,6 +114,16 @@ free Tranco ranking is skipped as a big company, as are companies on a foreign
 country domain. With no YC page to name the founders, they are read off the
 company's own about and team pages.
 
+Most people who gave a reason for saying no had no opening, so whether a company
+takes interns at all is the first thing worth knowing. The
+[SimplifyJobs list](https://github.com/SimplifyJobs/Summer2027-Internships) and
+the job posts on each YC page answer that as structured data, with no model
+involved. A listing links to the company's job board, which gives the company's
+own domain and how many jobs it has open. A board with more than 50 is skipped
+as too big for a cold email. While a post is up, the draft opens with it ("saw
+your software engineer intern post."), and `leads` prints every company with a
+role open, including ones already mailed that are worth writing to by hand.
+
 When no address is published, one is inferred from the person's name and the
 domain's observed naming convention, then confirmed over SMTP: an MX lookup,
 then `EHLO`, `MAIL FROM` and `RCPT TO`, closing the connection before `DATA` so
@@ -131,8 +142,9 @@ catch-all domain, when how it was found is itself the evidence:
 | --- | --- |
 | The person posted it in an HN "Who is hiring" thread | Yes |
 | Published on the site, and the local part fits a named founder | Yes |
-| Author address on the company's own git commits | Yes |
-| A founder's name in the convention other real addresses there prove | Yes |
+| Commit address that fits somebody the company lists | Yes (0 of 36 bounced) |
+| Commit address of nobody the company lists | No (24 of 208 bounced) |
+| A founder's name in the convention another address there suggests | No (15 of 99 bounced) |
 | Published on the site but tied to nobody | No (35% bounced) |
 | A permutation of a name with no evidence | No |
 
@@ -176,7 +188,9 @@ flowchart LR
         GH(["GitHub org search"])
         VC(["VC portfolio pages<br/><sub>US and Canada</sub>"])
         HN(["HN Who is hiring"])
+        IN(["Internship list<br/><sub>open and past roles</sub>"])
     end
+    JB(["Job boards<br/><sub>domain + open jobs</sub>"])
     TR(["Tranco ranking<br/><sub>big-company filter</sub>"])
     subgraph enrichment["Enrich"]
         F["finder<br/><sub>founders, published and commit addresses</sub>"]
@@ -193,8 +207,10 @@ flowchart LR
 
     YC & GH & HN -->|"new companies"| DB
     VC -->|"portfolio domains"| DB
-    TR -.->|"skip top sites"| VC
-    DB -->|"status=new"| F
+    IN -->|"listed companies"| JB
+    JB -->|"companies + intern post"| DB
+    TR -.->|"skip top sites"| VC & JB
+    DB -->|"status=new, best fit first"| F
     F -->|"candidate addresses"| V
     V -->|"RCPT TO, no DATA"| MX
     V -->|"verified or trusted contacts"| DB
@@ -208,6 +224,13 @@ flowchart LR
     SV -.->|"mail, Reply-To main"| GV
     GV -.->|"its bounces"| DB
 ```
+
+Companies are worked in order of `companies.fit`, a small score in
+`leadscore.py` built from the outcome of past sends: an open intern role counts
+most, then a team of five or fewer, then a batch from 2024 on. Checked against
+3,440 first emails to YC companies, it ranked the ones who answered above the
+rest 68% of the time, where the order it replaced managed 44%. Only 15 of them
+answered, so treat it as a better guess rather than a settled fact.
 
 The second account is optional (`.env.volume`). Both accounts read one
 database: nobody is mailed by both, and a reply, opt-out or bounce in either
@@ -255,7 +278,8 @@ Every send passes these checks, in order, in `Database.can_send_to`:
    message leaves and updated after, so a failed write cannot cause a repeat.
 5. Its `verify_status` is `verified` (the mailbox itself accepted an SMTP RCPT),
    or it is `catchall` with a trusted `provenance`: `hn_post`,
-   `founder_published`, `git_commit` or `house_pattern`. When the recent
+   `founder_published` or `git_commit` (a commit address that fits somebody the
+   company lists). When the recent
    bounce rate passes `CATCHALL_STRICT_BOUNCE_PCT` (3%), catch-alls narrow to
    the self-published two (`hn_post`, `founder_published`); past double it,
    no catch-all goes. Held drafts stay queued until the rate recovers.
@@ -360,6 +384,9 @@ python -m dash                    # setup and progress console
 python -m src.main discover       # find qualifying companies (Y Combinator)
 python -m src.main gh             # find companies via GitHub org search
 python -m src.main vc             # find companies on US and Canadian VC portfolio pages
+python -m src.main interns        # find companies on the public internship list
+python -m src.main yc-jobs        # re-read YC pages for open intern roles
+python -m src.main leads          # list companies with an intern role open now
 python -m src.main hn             # import the Hacker News hiring threads
 python -m src.main priority       # seed the companies named in config/priority.txt
 python -m src.main enrich         # find and verify a contact at each company
@@ -412,7 +439,8 @@ are never committed or bundled.
 | `MIRROR_TO_DRAFTS` | `true` | Copy queued drafts to Gmail Drafts as a fallback |
 | `PRIORITY_PATH` | `config/priority.txt` | Companies that skip the gates and go first |
 | `VC_PORTFOLIOS_PATH` | `config/vc_portfolios.txt` | Fund portfolio pages, one `fund, country, url` line each |
-| `VC_MAX_SITE_RANK` | `20000` | Portfolio domains ranked inside this on Tranco are skipped as big companies |
+| `VC_MAX_SITE_RANK` | `20000` | Portfolio and listed domains ranked inside this on Tranco are skipped as big companies |
+| `INTERN_YEAR` | `2027` | The summer being applied for: picks the internship list, and which posts are out of date |
 | `TARGET_LOCATIONS` | `San Francisco,New York,Toronto` | Comma separated |
 | `YC_INDUSTRIES` | none | YC industries or sub-industries to keep, e.g. `B2B` or `Developer Tools` |
 | `MAX_EMPLOYEES`, `MAX_COMPANY_AGE_YEARS` | `200`, `7` | Target filter; VC and HN companies are aged by their domain |

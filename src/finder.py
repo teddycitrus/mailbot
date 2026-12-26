@@ -21,11 +21,13 @@ from urllib.parse import urlparse
 from .models import (
     CATCHALL, Company, Contact, PENDING, SKIP_CATCHALL_UNPROVABLE,
     SKIP_MX_UNRESOLVED, SKIP_NO_MX, PROV_FOUNDER_PUBLISHED, PROV_GIT_COMMIT,
+    PROV_GIT_UNMATCHED,
     PROV_GUESS, PROV_HOUSE_PATTERN, PROV_SITE, SKIP_PROBE_UNAVAILABLE,
     SRC_INFERRED, SRC_SCRAPED, UNVERIFIED, VOLUME_LANE, deliverable,
 )
 from . import patterns
 from .github_source import find_org_for
+from .leadscore import size_points
 from .patterns import apply_pattern
 from .scraper import Fetcher, Person, extract_emails, parse_yc_founders, scrape_site
 from .verifier import Verifier, is_never_send, is_role_account
@@ -87,30 +89,14 @@ def batch_recency(batch: str) -> float:
     return year + season / 4.0
 
 
-def size_fit(team: int | None) -> float:
-    """How likely a team of this size is to actually take on an intern.
-
-    Under about eight people there is usually no capacity to supervise one;
-    past roughly eighty the founder is behind a recruiting process. The middle
-    is where a cold note reaches someone who can say yes.
-    """
-    if not team:
-        return 0.0
-    if 10 <= team <= 60:
-        return 2.0
-    if 5 <= team <= 100:
-        return 1.0
-    if team < 5:
-        return -1.0
-    return 0.0
-
-
 def funding_score(record: dict, now_year: int) -> float:
-    """Blend recency of funding with whether the company can hire.
+    """Blend recency of funding with the team sizes that have answered.
 
-    Deliberately a weighted sum rather than a sort by recency then size: money
-    that landed last month is worthless if the company is two people who cannot
-    supervise anyone. Recency is the strongest single term, not an override.
+    This used to give teams of 10 to 60 the most points and take one off teams
+    under five, on the theory that nobody there could supervise an intern. The
+    people who answer are mostly in teams of one to five, so size now comes
+    from leadscore, which carries the counts. YC's hiring flag is gone for the
+    same reason.
     """
     recency = batch_recency(record.get("batch", ""))
     if not recency:
@@ -124,9 +110,7 @@ def funding_score(record: dict, now_year: int) -> float:
         points = 1.0
     else:
         points = 0.0
-    points += size_fit(record.get("team_size"))
-    if record.get("isHiring"):
-        points += 1.5
+    points += size_points(record.get("team_size"))
     if (record.get("stage") or "").lower() == "early":
         points += 0.5
     # Recency still breaks ties among equally suitable companies.
@@ -205,8 +189,6 @@ def discover(fetcher: Fetcher, settings, db, limit: int = 15,
 
     now_year = datetime.now().year
     found: list[Company] = []
-    # Hiring first, then closest to IDEAL_TEAM. A two-person company rarely has
-    # a role to fill; a 150-person one rarely has a reachable founder.
     if getattr(settings, "prefer_recently_funded", True):
         # Freshly funded first, then closest to a reachable team size.
         ordered = sorted(
@@ -309,6 +291,9 @@ def role_matches(person: Person, targets: tuple[str, ...]) -> bool:
 class EnrichResult:
     contacts: list[Contact]
     note: str = ""
+    # The YC page read on the way, "" for a company without one. Its job posts
+    # are evidence too, and reading them here saves fetching it twice.
+    yc_html: str = ""
 
 
 def _row_get(row, key: str, default: str = "") -> str:
@@ -333,8 +318,10 @@ def published_contacts(published, targeted, commit_names, verifier, settings,
         matched_founder = bool(first)
         if not first:
             first, last = _name_from_commit(email, commit_names.get(email, ""))
-        provenance = (PROV_GIT_COMMIT if email in commit_names
-                      else PROV_FOUNDER_PUBLISHED if matched_founder else PROV_SITE)
+        if email in commit_names:
+            provenance = PROV_GIT_COMMIT if matched_founder else PROV_GIT_UNMATCHED
+        else:
+            provenance = PROV_FOUNDER_PUBLISHED if matched_founder else PROV_SITE
         if first:
             # Every address tied to a real name teaches us this domain's
             # convention, which is what makes later guesses cheap and safe.
@@ -594,7 +581,7 @@ def enrich_company(company_row, fetcher: Fetcher, verifier: Verifier,
                                  -c.confidence))
     note = "" if contacts else _why_empty(people, published, verifier, domain,
                                           unprobed)
-    return EnrichResult(contacts=contacts[:cap], note=note)
+    return EnrichResult(contacts=contacts[:cap], note=note, yc_html=html or "")
 
 
 def _why_empty(people, published, verifier: Verifier, domain: str,

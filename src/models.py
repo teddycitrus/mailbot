@@ -31,16 +31,21 @@ NO_MX = "no_mx"
 # SMTP probe proves nothing, so this is the only evidence the address is real.
 PROV_HN_POST = "hn_post"                      # the person posted it on HN
 PROV_FOUNDER_PUBLISHED = "founder_published"  # published, local part fits a named founder
-PROV_GIT_COMMIT = "git_commit"                # author address on the company's commits
+PROV_GIT_COMMIT = "git_commit"                # commit address that fits a listed founder
+PROV_GIT_UNMATCHED = "git_commit_unmatched"   # commit address of nobody the company lists
 PROV_HOUSE_PATTERN = "house_pattern"          # founder name + convention proven on the domain
 PROV_SITE = "site_unattributed"               # published on the site, tied to nobody
 PROV_GUESS = "guess"                          # a permutation of a founder's name
 PROV_GUESS_RETRY = "guess_retry"              # the next permutation, after a guess bounced
 PROV_APOLLO = "apollo"                        # from an Apollo export; see apollo.py
-# Sources good enough to send to on a catch-all domain. Unattributed site
-# addresses bounced 8 in 23 there; these bounced 4 in 75 between them.
+# Sources good enough to send to on a catch-all domain: the person published
+# the address, or it is on a commit and belongs to somebody the company lists.
+# On the main account's first 1,361 people these bounced 1 in 148. Across both
+# accounts a commit address of nobody listed bounced 24 in 208 (people leave,
+# their commits stay) and a house pattern 15 in 99. Neither drew a reply on
+# main, so both are out, which would have cut its bounces from 4.0% to 1.2%.
 TRUSTED_PROVENANCE = frozenset({
-    PROV_HN_POST, PROV_FOUNDER_PUBLISHED, PROV_GIT_COMMIT, PROV_HOUSE_PATTERN,
+    PROV_HN_POST, PROV_FOUNDER_PUBLISHED, PROV_GIT_COMMIT,
 })
 # The strongest of those: the person wrote the address down themselves.
 # What is left of catch-all sending when the bounce rate climbs (0 bounces
@@ -138,6 +143,8 @@ class Company:
     # Named in config/priority.txt: skips the size and age gates, and sorts
     # ahead of everything else from enrichment onward.
     priority: int = 0
+    # Evidence that it hires interns, an intern_source.InternPost or None.
+    intern: Optional[object] = None
     source: str = "yc"
     status: str = NEW
     skip_reason: str = ""

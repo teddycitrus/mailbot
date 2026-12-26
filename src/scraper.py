@@ -205,6 +205,19 @@ def parse_yc_founders(html: str) -> list[Person]:
     return list(people.values())
 
 
+def parse_yc_jobs(html: str) -> list[dict] | None:
+    """The job posts in a YC page's data-page JSON. None when the page has no
+    such JSON, which is a page that could not be read rather than no jobs."""
+    soup = BeautifulSoup(html, "lxml")
+    for el in soup.find_all(attrs={"data-page": True}):
+        try:
+            jobs = json.loads(el["data-page"])["props"]["jobPostings"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        return [j for j in jobs if isinstance(j, dict)] if isinstance(jobs, list) else []
+    return None
+
+
 def _embedded_founders(soup: BeautifulSoup) -> list[Person]:
     """Founders from the page's data-page JSON, active ones only."""
     for el in soup.find_all(attrs={"data-page": True}):

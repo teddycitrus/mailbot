@@ -241,6 +241,9 @@ def test_can_send_to_again_gate(db, company_id):
     ("unverified", "hn_post", "not SMTP-verified (unverified)"),
     (CATCHALL, "site_unattributed", "catch-all, untrusted source (site_unattributed)"),
     (CATCHALL, "guess", "catch-all, untrusted source (guess)"),
+    (CATCHALL, "house_pattern", "catch-all, untrusted source (house_pattern)"),
+    (CATCHALL, "git_commit_unmatched",
+     "catch-all, untrusted source (git_commit_unmatched)"),
     (CATCHALL, "", "catch-all, untrusted source (unknown)"),
 ])
 def test_unproven_addresses_are_refused(db, company_id, status, provenance, why):
@@ -252,7 +255,7 @@ def test_unproven_addresses_are_refused(db, company_id, status, provenance, why)
 
 
 @pytest.mark.parametrize("provenance", [
-    "hn_post", "founder_published", "git_commit", "house_pattern",
+    "hn_post", "founder_published", "git_commit",
 ])
 def test_catchall_from_a_trusted_source_is_sendable(db, company_id, provenance):
     db.upsert_contact(Contact(email="a@acme.ai", company_id=company_id,

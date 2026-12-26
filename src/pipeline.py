@@ -31,6 +31,7 @@ from .finder import discover as discover_companies, enrich_company, harvest_yc_p
 from .gh_discovery import discover as discover_orgs
 from .github_source import GitHubClient
 from .hn_source import fetch_posts, fetch_recent_posts
+from . import intern_source
 from .llm import Personalizer
 from .models import (
     CATCHALL, Company, Contact, ENRICHED, GUESS_ATTEMPTS, MAIN_LANE, NO_CONTACTS,
@@ -41,7 +42,7 @@ from .models import (
 from . import patterns
 from . import priority as priority_list
 from .priority import from_settings as priority_set
-from .scraper import Fetcher
+from .scraper import Fetcher, parse_yc_jobs
 from .vc_source import SiteRanks, discover as discover_portfolios
 from .reporting import BAR, _print_table, build_digest, print_summary
 from .verifier import (
@@ -174,6 +175,75 @@ class Pipeline:
             )
         return len(found)
 
+    def discover_interns(self, limit: int = 60, lookups: int = 120) -> int:
+        """Companies on the public internship list, and fresh evidence for the
+        ones already on file. See intern_source.discover."""
+        ranks = SiteRanks(self.settings.db_path.parent / "cache" / "tranco-top.txt",
+                          self.settings.vc_max_site_rank)
+        found, stats = intern_source.discover(
+            self.fetcher, self.settings, self.db, ranks,
+            limit=limit, lookups=lookups)
+        for company in found:
+            self.db.upsert_company(company)
+        print(f"interns: {stats.added} added of {stats.listed} companies listed, "
+              f"{stats.already_known} already known ({stats.updated} updated), "
+              f"{stats.looked_up} job boards looked up, {stats.no_site} without a "
+              f"site, {stats.too_big} big companies, {stats.dead} sites down "
+              f"({self.fetcher.budget})")
+        if found:
+            _print_table(
+                [(c.name, c.domain, c.intern.state, c.intern.role[:40],
+                  c.intern.posted) for c in found],
+                ("company", "domain", "state", "role", "posted"),
+            )
+        return len(found)
+
+    def _note_yc_jobs(self, company, html: str) -> str:
+        """File what a YC page's job posts say about interns. Returns the
+        state found, "" for none. An unreadable page changes nothing."""
+        jobs = parse_yc_jobs(html) if html else None
+        if jobs is None:
+            return ""
+        self.db.log("yc_jobs", company["domain"], str(len(jobs)))
+        post = intern_source.best_yc_post(jobs, self.settings.intern_year)
+        if post is None:
+            self.db.intern_post_gone(company["id"], "https://www.ycombinator.com/")
+            return ""
+        self.db.record_intern_post(company["domain"], post)
+        return post.state
+
+    def yc_jobs(self, limit: int) -> int:
+        """Re-read the job posts on YC pages, longest unread first."""
+        rows, states = self.db.yc_job_pages(limit), Counter()
+        for company in rows:
+            html = self.fetcher.get(company["yc_url"], respect_robots=False)
+            if html:
+                states[self._note_yc_jobs(company, html)] += 1
+        open_now = states[intern_source.SEASON] + states[intern_source.OPEN]
+        print(f"yc-jobs: {open_now} of {sum(states.values())} pages read have an "
+              f"intern role open, {states[intern_source.PAST]} had one before "
+              f"({self.fetcher.budget})")
+        return open_now
+
+    def leads(self, limit: int = 40) -> int:
+        """Print the companies with an intern role open now, best first."""
+        self.db.rescore()
+        rows = self.db.intern_leads(limit)
+        fresh = [r for r in rows if not r["mailed"]]
+        mailed = [r for r in rows if r["mailed"] and not r["closed"]]
+
+        def line(row) -> tuple:
+            return (row["name"][:26], f"{row['fit'] or 0:.1f}", row["employees"] or "",
+                    (row["intern_role"] or "")[:44], row["intern_posted"] or "",
+                    row["mailed"] or "", row["person"] or "", row["intern_url"] or "")
+        columns = ("company", "fit", "team", "role", "posted", "mailed", "person", "post")
+        print(f"\nNot written to yet: {len(fresh)}")
+        _print_table([line(r) for r in fresh], columns)
+        print(f"\nAlready mailed once, no answer, and the role is open: {len(mailed)}. "
+              "The bot will not write again; apply, or write to them yourself.")
+        _print_table([line(r) for r in mailed], columns)
+        return len(rows)
+
     def priority(self, resolve: bool = False, limit: int = 0) -> int:
         """Seed the named companies and put them at the front of the queue.
 
@@ -258,6 +328,7 @@ class Pipeline:
         return seeded
 
     def enrich(self, limit: int) -> int:
+        self.db.rescore()
         companies = self.db.companies_by_status("new", limit=limit)
         if not companies:
             print("enrich: no companies with status=new")
@@ -267,6 +338,7 @@ class Pipeline:
         for company in companies:
             result = enrich_company(company, self.fetcher, self.verifier,
                                     self.settings, github=self.github)
+            self._note_yc_jobs(company, result.yc_html)
             if not result.contacts:
                 self.db.set_company_status(company["id"], NO_CONTACTS, result.note)
                 rows.append((company["name"], "-", "-", 0, result.note[:34]))
@@ -335,6 +407,9 @@ class Pipeline:
                 description=post.text[:1200], is_hiring=True, source="hn",
                 status=ENRICHED,
             ))
+            if intern_source.mentions_interns(post.text):
+                self.db.record_intern_post(post.domain, intern_source.InternPost(
+                    intern_source.OPEN, "named interns in its HN hiring post"))
             open_, why = self.db.company_slot(company_id, cap)
             if not open_:
                 rows.append((post.company, "-", "skip", 0, why))
@@ -632,6 +707,7 @@ class Pipeline:
                   "and no RESUME_LINK is set; queuing without either, "
                   "send() will refuse these drafts")
 
+        self.db.rescore()
         # Every pending contact, not a slice: with the open queue full, a
         # slice of the best-ranked rows held no reserved ones at all.
         contacts = self.db.contacts_by_status(PENDING, limit=-1)
@@ -680,7 +756,13 @@ class Pipeline:
             if not first:
                 rows.append((row["email"], "skip", "no person's name"))
                 continue
-            note = self.personalizer.line_for(
+            # Their own intern post, when one is open, beats anything a model
+            # could say about them: it is true, specific and costs no call.
+            keys = row.keys()
+            note = (intern_source.opening_line(
+                        row["intern_state"] or "", row["intern_role"] or "",
+                        row["intern_checked"] or "")
+                    if "intern_state" in keys else "") or self.personalizer.line_for(
                 row["company_name"] or "", row["one_liner"] or "",
                 row["description"] or "", row["role"] or "",
             )

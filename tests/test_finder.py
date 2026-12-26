@@ -280,7 +280,7 @@ SETTINGS_FULL = SimpleNamespace(**{**SETTINGS.__dict__})
 
 # ------------------------------------------- funding recency and hireability
 
-from src.finder import batch_recency, funding_score, size_fit  # noqa: E402
+from src.finder import batch_recency, funding_score  # noqa: E402
 
 NOW = 2026
 
@@ -297,31 +297,24 @@ def test_batch_recency_orders_across_years():
     assert batch_recency("") == 0.0
 
 
-@pytest.mark.parametrize("team,expected", [
-    (25, 2.0), (10, 2.0), (60, 2.0), (7, 1.0), (90, 1.0), (150, 0.0),
-    (2, -1.0), (None, 0.0),
-])
-def test_size_fit(team, expected):
-    assert size_fit(team) == expected
-
-
 def test_recent_money_beats_old_money_at_equal_size():
     fresh = record(batch="Summer 2026", team_size=25)
     stale = record(batch="Winter 2022", team_size=25)
     assert funding_score(fresh, NOW) > funding_score(stale, NOW)
 
 
-def test_a_two_person_company_does_not_outrank_a_hireable_one():
-    """The bug this guards: funding recency must not override hireability."""
-    tiny_fresh = record(batch="Fall 2026", team_size=2)
-    solid_older = record(batch="Fall 2025", team_size=25)
-    assert funding_score(solid_older, NOW) > funding_score(tiny_fresh, NOW)
+def test_a_tiny_team_is_not_marked_down():
+    """Teams of one to five are the ones that answer; they used to lose points."""
+    tiny = record(batch="Fall 2026", team_size=2)
+    middling = record(batch="Fall 2026", team_size=25)
+    large = record(batch="Fall 2026", team_size=150)
+    assert (funding_score(tiny, NOW) > funding_score(middling, NOW)
+            > funding_score(large, NOW))
 
 
-def test_hiring_flag_outweighs_one_batch_of_recency():
-    hiring = record(batch="Winter 2026", team_size=25, isHiring=True)
-    quiet = record(batch="Summer 2026", team_size=25, isHiring=False)
-    assert funding_score(hiring, NOW) > funding_score(quiet, NOW)
+def test_the_hiring_flag_does_not_move_a_company():
+    assert (funding_score(record(team_size=25, isHiring=True), NOW)
+            == funding_score(record(team_size=25, isHiring=False), NOW))
 
 
 def test_unknown_batch_sinks_to_the_bottom():

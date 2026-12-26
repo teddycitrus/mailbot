@@ -221,6 +221,9 @@ class Settings:
     # which a domain counts as a big company and is skipped. See vc_source.py.
     vc_portfolios_path: Path = Path("config/vc_portfolios.txt")
     vc_max_site_rank: int = 20_000
+    # The summer being applied for. Picks the internship list to read and
+    # which posts count as this season's. See intern_source.py.
+    intern_year: int = 2027
     # Recent bounce rate above which catch-all addresses tighten: over it,
     # only self-published ones go; over double, none. 0 turns this off.
     catchall_strict_bounce_pct: int = 3
@@ -371,6 +374,7 @@ class Settings:
             max_contacts_per_company=max(1, _int("MAX_CONTACTS_PER_COMPANY", 3)),
             vc_portfolios_path=_path("VC_PORTFOLIOS_PATH", "config/vc_portfolios.txt"),
             vc_max_site_rank=max(0, _int("VC_MAX_SITE_RANK", 20_000)),
+            intern_year=_int("INTERN_YEAR", 2027),
             catchall_strict_bounce_pct=max(0, _int("CATCHALL_STRICT_BOUNCE_PCT", 3)),
             send_ramp_max_growth=max(0, _int("SEND_RAMP_MAX_GROWTH", 2)),
             lane=lane,
