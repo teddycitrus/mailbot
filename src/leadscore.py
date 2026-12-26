@@ -12,6 +12,9 @@ round:
   interns     a judgement, not a measurement: 13 of the 18 people who gave a
               reason said they had no opening or it was too early
 
+  visa        a judgement too: a post open only to people who can already work
+              in the US is a likely dead end for somebody studying in Canada
+
 YC's hiring flag is left out: 4 in 1,377 with it, 11 in 2,063 without.
 """
 
@@ -19,9 +22,10 @@ from __future__ import annotations
 
 import re
 
-from .intern_source import OPEN, PAST, SEASON
+from .intern_source import OPEN, PAST, SEASON, VISA_OPEN, VISA_US
 
 INTERN_POINTS = {SEASON: 2.0, OPEN: 1.5, PAST: 0.7}
+VISA_POINTS = {VISA_OPEN: 0.6, VISA_US: -0.6}
 RECENT_BATCH = 2024
 _YEAR = re.compile(r"\b(20\d\d)\b")
 
@@ -39,6 +43,9 @@ def batch_points(batch: str | None) -> float:
     return 0.4 if match and int(match[1]) >= RECENT_BATCH else 0.0
 
 
-def score(team: int | None, batch: str | None, intern_state: str | None) -> float:
-    return round(size_points(team) + batch_points(batch)
-                 + INTERN_POINTS.get(intern_state or "", 0.0), 2)
+def score(team: int | None, batch: str | None, intern_state: str | None,
+          visa: str | None = "") -> float:
+    role = INTERN_POINTS.get(intern_state or "", 0.0)
+    if role:
+        role += VISA_POINTS.get(visa or "", 0.0)
+    return round(size_points(team) + batch_points(batch) + role, 2)

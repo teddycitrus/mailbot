@@ -13,8 +13,8 @@ from src import leadscore
 from src.database import Database
 from src.intern_source import (
     OPEN, PAST, SEASON, InternPost, best_yc_post, board_site, clean_role,
-    discover, in_market, mentions_interns, opening_line, read_listings,
-    site_in_jobs,
+    VISA_OPEN, VISA_US, discover, in_market, mentions_interns, opening_line,
+    read_listings, site_in_jobs, visa_terms,
 )
 from src.models import CATCHALL, PENDING, Company, Contact
 from src.pipeline import Pipeline
@@ -71,6 +71,29 @@ def test_one_entry_per_company_with_its_best_role_kept():
 ])
 def test_roles_that_do_not_fit_are_dropped(over):
     assert read_listings([listing(**over)], 2027) == []
+
+
+@pytest.mark.parametrize("text,places,terms", [
+    ("US citizen/visa only", ["San Francisco, CA, US"], VISA_US),
+    ("US citizenship/visa not required", ["San Francisco, CA, US"], VISA_OPEN),
+    ("Will sponsor", ["SF"], VISA_OPEN),
+    ("Does Not Offer Sponsorship", ["NYC"], VISA_US),
+    ("U.S. Citizenship is Required", ["DC"], VISA_US),
+    ("US citizen/visa only", ["Toronto, ON, CA"], VISA_OPEN),
+    ("Other", ["Montreal, QC, Canada"], VISA_OPEN),
+    ("Other", ["Pasadena, CA"], ""),
+    (None, [], ""),
+])
+def test_visa_terms(text, places, terms):
+    assert visa_terms(text, places) == terms
+
+
+def test_of_two_open_roles_the_one_a_foreign_student_can_take_is_kept():
+    rows = [listing(sponsorship="Does Not Offer Sponsorship"),
+            listing(title="Backend Engineer Intern", locations=["Toronto, ON, Canada"],
+                    date_posted=STAMP - 10**6)]
+    entry, = read_listings(rows, 2027)
+    assert (entry.post.role, entry.post.visa) == ("Backend Engineer Intern", VISA_OPEN)
 
 
 def test_a_broken_feed_adds_nothing():
@@ -438,6 +461,12 @@ def test_the_score_follows_the_counts_it_was_built_on():
     assert leadscore.score(150, "Winter 2022", "") < base
     assert leadscore.score(25, "Fall 2025", "") > base
     assert leadscore.score(None, None, None) == 0.0
+
+
+def test_visa_terms_only_matter_where_there_is_a_role():
+    assert (leadscore.score(3, "", OPEN, VISA_OPEN) > leadscore.score(3, "", OPEN)
+            > leadscore.score(3, "", OPEN, VISA_US))
+    assert leadscore.score(3, "", "", VISA_US) == leadscore.score(3, "", "")
 
 
 def test_an_open_intern_role_outranks_size_and_batch_together():

@@ -42,6 +42,10 @@ OPEN = "open"        # an intern role is open, for another term or none named
 PAST = "past"        # took interns before, nothing open now
 STATES = (SEASON, OPEN, PAST)
 
+# InternPost.visa: whether somebody studying in Canada could take the role.
+VISA_OPEN = "open"      # in Canada, or the company sponsors or needs no US visa
+VISA_US = "us only"     # the post asks for the right to work in the US
+
 # A post older than this says the company hires interns, not that this role is
 # still open. YC posts stay up for years after they are filled.
 FRESH_DAYS = 180
@@ -67,6 +71,10 @@ NOT_CODING = re.compile(
     r"\bph\.?d\b|\bmba\b|master'?s", re.IGNORECASE)
 YEAR = re.compile(r"\b(20[2-4]\d)\b")
 
+IN_CANADA = re.compile(
+    r"\bcanada\b|,\s*(?:ON|QC|BC|AB|MB|NS|NB|SK)\b", re.IGNORECASE)
+VISA_YES = re.compile(r"will sponsor|offers sponsorship|not required", re.IGNORECASE)
+VISA_NO = re.compile(r"citizen|visa only|not offer sponsorship", re.IGNORECASE)
 US_STATE = re.compile(r",\s*[A-Z]{2}\b")
 NORTH_AMERICA = re.compile(
     r"^(?:sf|nyc|la|dc)$|san francisco|new york|\busa\b|united states|canada|"
@@ -102,11 +110,13 @@ class InternPost:
     role: str
     url: str = ""
     posted: str = ""      # ISO date, "" when the source does not say
+    visa: str = ""        # "" when the source does not say
 
     @property
-    def rank(self) -> tuple[int, str]:
+    def rank(self) -> tuple[int, int, str]:
         """Sorts strongest first with reverse=True."""
-        return (-STATES.index(self.state), self.posted)
+        reach = {VISA_OPEN: 1, VISA_US: -1}.get(self.visa, 0)
+        return (-STATES.index(self.state), reach, self.posted)
 
 
 @dataclass
@@ -197,6 +207,14 @@ def in_market(locations: Iterable[str]) -> bool:
         for p in places)
 
 
+def visa_terms(text: str | None, locations: Iterable[str]) -> str:
+    """What a post says about who may work there. "Not required" is read
+    first, because YC writes it as "US citizenship/visa not required"."""
+    if any(IN_CANADA.search(p) for p in locations) or VISA_YES.search(text or ""):
+        return VISA_OPEN
+    return VISA_US if VISA_NO.search(text or "") else ""
+
+
 def _iso(stamp) -> str:
     try:
         return datetime.fromtimestamp(int(stamp), timezone.utc).date().isoformat()
@@ -233,7 +251,8 @@ def read_listings(payload, target_year: int) -> list[ListedCompany]:
             host=board["host"].lower(), token=board["token"],
             location=locations[0] if locations else "",
             post=InternPost(state, title, str(item["url"]),
-                            _iso(item.get("date_posted"))),
+                            _iso(item.get("date_posted")),
+                            visa_terms(item.get("sponsorship"), locations)),
         )
         key = (entry.host.replace("job-boards", "boards"), entry.token.lower())
         if entry.name and (key not in best or entry.post.rank > best[key].post.rank):
@@ -396,5 +415,5 @@ def best_yc_post(jobs: Iterable[dict], target_year: int,
         posts.append(InternPost(
             state, title,
             f"https://www.ycombinator.com{path}" if path.startswith("/") else path,
-            posted))
+            posted, visa_terms(job.get("visa"), [str(job.get("location") or "")])))
     return max(posts, key=lambda p: p.rank, default=None)

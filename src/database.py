@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS companies (
     intern_role    TEXT DEFAULT '',
     intern_url     TEXT DEFAULT '',
     intern_posted  TEXT DEFAULT '',
+    intern_visa    TEXT DEFAULT '',
     intern_checked TEXT DEFAULT '',
     -- leadscore.score(), refreshed by rescore().
     fit           REAL DEFAULT 0,
@@ -274,6 +275,7 @@ class Database:
             ("companies", "intern_role", "TEXT DEFAULT ''"),
             ("companies", "intern_url", "TEXT DEFAULT ''"),
             ("companies", "intern_posted", "TEXT DEFAULT ''"),
+            ("companies", "intern_visa", "TEXT DEFAULT ''"),
             ("companies", "intern_checked", "TEXT DEFAULT ''"),
             ("companies", "fit", "REAL DEFAULT 0"),
             ("drafts", "gmail_message_id", "TEXT DEFAULT ''"),
@@ -354,9 +356,10 @@ class Database:
             return 0
         self.conn.execute(
             """UPDATE companies SET intern_state = ?, intern_role = ?,
-               intern_url = ?, intern_posted = ?, intern_checked = ?
-               WHERE id = ?""",
-            (post.state, post.role, post.url, post.posted, today, row["id"]))
+               intern_url = ?, intern_posted = ?, intern_visa = ?,
+               intern_checked = ? WHERE id = ?""",
+            (post.state, post.role, post.url, post.posted, post.visa, today,
+             row["id"]))
         self.conn.commit()
         return 1
 
@@ -406,8 +409,10 @@ class Database:
         """Refresh companies.fit from the facts on file. Returns rows changed."""
         changed = [
             (fit, row["id"]) for row in self.conn.execute(
-                "SELECT id, employees, batch, intern_state, fit FROM companies")
-            if (fit := score(row["employees"], row["batch"], row["intern_state"]))
+                "SELECT id, employees, batch, intern_state, intern_visa, fit "
+                "FROM companies")
+            if (fit := score(row["employees"], row["batch"], row["intern_state"],
+                             row["intern_visa"]))
             != (row["fit"] or 0.0)]
         self.conn.executemany("UPDATE companies SET fit = ? WHERE id = ?", changed)
         self.conn.commit()
@@ -430,8 +435,8 @@ class Database:
                          AND c.status NOT IN ('bounced', 'suppressed', 'skipped')
                        ORDER BY c.confidence DESC, c.id LIMIT 1) person
                FROM companies co WHERE co.intern_state IN (?, ?)
-               ORDER BY co.intern_state = ? DESC, co.fit DESC, co.intern_posted DESC
-               LIMIT ?""", (SEASON, OPEN, SEASON, limit)).fetchall()
+               ORDER BY co.fit DESC, co.intern_posted DESC
+               LIMIT ?""", (SEASON, OPEN, limit)).fetchall()
 
     def company_exists(self, domain: str, yc_url: str = "") -> bool:
         """Same identity rule as `upsert_company`: domain, then YC page."""

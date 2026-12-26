@@ -234,9 +234,11 @@ class Pipeline:
 
         def line(row) -> tuple:
             return (row["name"][:26], f"{row['fit'] or 0:.1f}", row["employees"] or "",
-                    (row["intern_role"] or "")[:44], row["intern_posted"] or "",
+                    (row["intern_role"] or "")[:44], row["intern_visa"] or "?",
+                    row["intern_posted"] or "",
                     row["mailed"] or "", row["person"] or "", row["intern_url"] or "")
-        columns = ("company", "fit", "team", "role", "posted", "mailed", "person", "post")
+        columns = ("company", "fit", "team", "role", "visa", "posted", "mailed",
+                   "person", "post")
         print(f"\nNot written to yet: {len(fresh)}")
         _print_table([line(r) for r in fresh], columns)
         print(f"\nAlready mailed once, no answer, and the role is open: {len(mailed)}. "

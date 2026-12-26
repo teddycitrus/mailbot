@@ -227,8 +227,10 @@ flowchart LR
 
 Companies are worked in order of `companies.fit`, a small score in
 `leadscore.py` built from the outcome of past sends: an open intern role counts
-most, then a team of five or fewer, then a batch from 2024 on. Checked against
-3,440 first emails to YC companies, it ranked the ones who answered above the
+most, adjusted for whether somebody studying in Canada could take it, then a
+team of five or fewer, then a batch from 2024 on. Without the intern terms, which
+have no outcomes to test yet, it was checked against
+3,440 first emails to YC companies: it ranked the ones who answered above the
 rest 68% of the time, where the order it replaced managed 44%. Only 15 of them
 answered, so treat it as a better guess rather than a settled fact.
 
