@@ -183,6 +183,24 @@ def test_followup_not_due_before_the_waiting_period(db, company_id):
     assert db.due_for_followup(6, 2) == []
 
 
+def test_followup_wait_is_calendar_days_not_hours(db, company_id):
+    """Mailed late on Monday morning, due at the first tick on Wednesday."""
+    cid = db.upsert_contact(Contact(email="a@acme.ai", company_id=company_id))
+    _sent_days_ago(db, cid, "a@acme.ai", days=0)
+    db.conn.execute("UPDATE sends SET sent_at = '2026-12-28T14:50:00+00:00', "
+                    "local_date = '2026-12-28'")
+    assert db.due_for_followup(2, 2, today="2026-12-29") == []
+    assert len(db.due_for_followup(2, 2, today="2026-12-30")) == 1
+
+
+def test_newly_due_followups_go_ahead_of_the_backlog(db, company_id):
+    for name, days in (("mid", 13), ("new", 2), ("old", 40), ("thu", 4)):
+        cid = db.upsert_contact(Contact(email=f"{name}@acme.ai", company_id=company_id))
+        _sent_days_ago(db, cid, f"{name}@acme.ai", days=days)
+    assert [r["email"] for r in db.due_for_followup(2, 2)] == [
+        "thu@acme.ai", "new@acme.ai", "old@acme.ai", "mid@acme.ai"]
+
+
 def test_someone_who_replied_is_never_followed_up(db, company_id):
     cid = db.upsert_contact(Contact(email="a@acme.ai", company_id=company_id))
     _sent_days_ago(db, cid, "a@acme.ai", days=30)

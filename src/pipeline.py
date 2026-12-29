@@ -894,11 +894,11 @@ class Pipeline:
         they are tallied rather than printed one line each.
         """
         settings = self.settings
-        # Every due row, not a slice: refused ones are never cleared and sort
-        # oldest first, so a fixed slice filled with them and starved the rest.
+        # Every due row, not a slice: refused ones are never cleared, so a
+        # fixed slice filled with them and starved the rest.
         due = self.db.due_for_followup(
             settings.followup_after_days, settings.followup_max_total_sends,
-            limit=None,
+            limit=None, today=today,
         )
         refused: Counter = Counter()
         catchall_blocked, catchall_why = self._catchall_rule(today)

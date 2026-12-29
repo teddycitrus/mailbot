@@ -256,8 +256,10 @@ class Settings:
     # per tick, which had capped a timezone at about 27 a day whatever the
     # limit said.
     send_tick_minutes: int = 15
-    # The share of the daily cap kept for follow-ups while any are due.
-    followup_share_pct: int = 33
+    # The share of the daily cap kept for follow-ups while any are due. Half,
+    # because nearly every first email needs one: any less and they fall
+    # behind by the difference every day.
+    followup_share_pct: int = 50
     # Keep unprovable first-name guesses on catch-all domains, reserved for
     # the volume lane, instead of discarding them. Set on the main .env,
     # where enrich runs.
@@ -364,7 +366,7 @@ class Settings:
             queue_target=_int("QUEUE_TARGET", 60),
             mirror_to_drafts=_bool("MIRROR_TO_DRAFTS", True),
             followup_enabled=_bool("FOLLOWUP_ENABLED", True),
-            followup_after_days=_int("FOLLOWUP_AFTER_DAYS", 6),
+            followup_after_days=_int("FOLLOWUP_AFTER_DAYS", 2),
             followup_max_total_sends=_int("FOLLOWUP_MAX_TOTAL_SENDS", 2),
             followup_template_path=_path(
                 "FOLLOWUP_TEMPLATE_PATH", "config/followup.txt"),
@@ -386,7 +388,7 @@ class Settings:
             rerun_gap_days=max(0, _int("RERUN_GAP_DAYS", 21)),
             rescue_from=_split(os.getenv("RESCUE_FROM", "")),
             send_tick_minutes=max(1, _int("SEND_TICK_MINUTES", 15)),
-            followup_share_pct=min(100, max(0, _int("FOLLOWUP_SHARE_PCT", 33))),
+            followup_share_pct=min(100, max(0, _int("FOLLOWUP_SHARE_PCT", 50))),
             volume_guesses=_bool("VOLUME_GUESSES", False),
             opt_out_line=os.getenv("OPT_OUT_LINE", OPT_OUT_LINE).strip(),
             unsubscribe_header=_bool("UNSUBSCRIBE_HEADER", False),

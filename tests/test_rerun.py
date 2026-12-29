@@ -150,10 +150,10 @@ def test_a_reopened_contact_gets_one_bump_of_its_own(setup):
     db.record_send(cid, "ann@acme.test", "second first", "<r>", "smtp", "2027-01-04")
     db.conn.execute("UPDATE sends SET sent_at = ? WHERE message_id = '<r>'", (ago(8),))
     db.conn.commit()
-    (due,) = db.due_for_followup(6, 2, limit=None)
+    (due,) = db.due_for_followup(6, 2, limit=None, today="2027-01-20")
     assert (due["send_count"], due["first_message_id"]) == (1, "<r>")
     db.record_send(cid, "ann@acme.test", "re: second", "<r2>", "smtp", "2027-01-11")
-    assert db.due_for_followup(6, 2, limit=None) == []
+    assert db.due_for_followup(6, 2, limit=None, today="2027-01-20") == []
 
 
 def test_old_replies_hold_newcomers_but_not_the_round(setup):

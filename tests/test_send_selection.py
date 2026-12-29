@@ -51,7 +51,7 @@ class PoolDB:
     due: list = []
     refused: set = set()
 
-    def due_for_followup(self, after_days, max_total_sends, limit=50):
+    def due_for_followup(self, after_days, max_total_sends, limit=50, today=""):
         return self.due[:limit]
 
     def can_send_to_again(self, email):

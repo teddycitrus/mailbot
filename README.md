@@ -306,8 +306,9 @@ rule relaxed, and always from the account that sent the first message.
 How much goes out on a tick: each zone whose window is open gets the share of
 the day's remaining cap its drafts make up of everything still reachable today,
 divided by the ticks left in that window and rounded up. A zone that opens
-later keeps its share; a closed one hands it on. `FOLLOWUP_SHARE_PCT` (33%) of
-the cap is kept for follow-ups while any are due, and the volume lane takes an
+later keeps its share; a closed one hands it on. `FOLLOWUP_SHARE_PCT` (50%) of
+the cap is kept for follow-ups while any are due, anyone due in the
+last three days goes ahead of an older backlog, and the volume lane takes an
 open draft only after main has used its whole cap that day.
 
 Hard limits: 400 HTTP fetches per run by default, a per-run GitHub call cap,
@@ -447,8 +448,8 @@ are never committed or bundled.
 | `YC_INDUSTRIES` | none | YC industries or sub-industries to keep, e.g. `B2B` or `Developer Tools` |
 | `MAX_EMPLOYEES`, `MAX_COMPANY_AGE_YEARS` | `200`, `7` | Target filter; VC and HN companies are aged by their domain |
 | `PREFER_RECENTLY_FUNDED` | `true` | Rank by recency of funding blended with ability to hire |
-| `FOLLOWUP_AFTER_DAYS` | `6` | Set `FOLLOWUP_ENABLED=false` to disable entirely |
-| `FOLLOWUP_SHARE_PCT` | `33` | Share of the daily cap kept for follow-ups while any are due |
+| `FOLLOWUP_AFTER_DAYS` | `2` | Calendar days before the one follow-up is due. Set `FOLLOWUP_ENABLED=false` to disable entirely |
+| `FOLLOWUP_SHARE_PCT` | `50` | Share of the daily cap kept for follow-ups while any are due |
 | `SEND_TICK_MINUTES` | `15` | How often the send timer fires; the cap is spread over the ticks left |
 | `ALERT_TO` | `FROM_EMAIL` | Where health and bounce alerts go |
 | `VOLUME_GUESSES` | `false` | Keep catch-all first-name guesses for the second account |
